@@ -8471,7 +8471,7 @@ class Battles(commands.Cog):
 
     @has_char()
     @user_cooldown(100)
-    @commands.command(brief=_("Battle against a player (includes raidstats)"))
+    @commands.group(invoke_without_command=True, brief=_("Battle against a player (includes raidstats)"))
     @locale_doc
     async def raidbattle(self, ctx, money: IntGreaterThan(-1) = 0, enemy: discord.Member = None):
         _(
@@ -8490,8 +8490,30 @@ class Battles(commands.Cog):
             In case of a tie, both players will get their money back.
 
             The battle's winner will receive a PvP win, which shows on their profile.
+            Use `raidbattle solo` for the same fight with no pets on either side.
             (This command has a cooldown of 5 minutes)"""
         )
+        await self._run_raidbattle(ctx, money, enemy, solo=False)
+
+    @has_char()
+    @user_cooldown(100)
+    @raidbattle.command(name="solo", aliases=["nopets", "nopet"], brief=_("Raidbattle a player with no pets"))
+    @locale_doc
+    async def raidbattle_solo(self, ctx, money: IntGreaterThan(-1) = 0, enemy: discord.Member = None):
+        _(
+            """`[money]` - A whole number that can be 0 or greater; defaults to 0
+            `[enemy]` - A user who has a profile; defaults to anyone
+
+            Exactly like `raidbattle`: items, race and class bonuses and raidstats all count, and the winner takes both bets.
+            The only difference is that pets stay home, so it is just you against your opponent.
+
+            (This command has a cooldown of 100 seconds)"""
+        )
+        await self._run_raidbattle(ctx, money, enemy, solo=True)
+
+    async def _run_raidbattle(self, ctx, money, enemy, *, solo=False):
+        """The 1v1 raidbattle. `solo` keeps every pet out of the fight."""
+        kind = _("solo raidbattle (no pets)") if solo else _("raidbattle")
         ctx = self._guard_battle_context(ctx)
         try:
             if enemy == ctx.author:
@@ -8512,8 +8534,8 @@ class Battles(commands.Cog):
             # Prepare battle initiation message
             if not enemy:
                 
-                text = _("{author} - **LVL {level}** seeks a raidbattle! The price is **${money}**.").format(
-                    author=ctx.author.mention, level=rpgtools.xptolevel(ctx.character_data["xp"]), money=money
+                text = _("{author} - **LVL {level}** seeks a {kind}! The price is **${money}**.").format(
+                    author=ctx.author.mention, level=rpgtools.xptolevel(ctx.character_data["xp"]), money=money, kind=kind
                 )
             else:
                 async with self.bot.pool.acquire() as conn:
@@ -8522,13 +8544,14 @@ class Battles(commands.Cog):
                 
                 
                 text = _(
-                    "{author} - **LVL {level}** seeks a raidbattle with {enemy} - LVL **{levelen}**! The price is **${money}**."
+                    "{author} - **LVL {level}** seeks a {kind} with {enemy} - LVL **{levelen}**! The price is **${money}**."
                 ).format(
                     author=ctx.author.mention,
                     level=rpgtools.xptolevel(ctx.character_data["xp"]),
                     enemy=enemy.mention,
                     levelen=rpgtools.xptolevel(xp_value) if xp_value else "Unknown",
-                    money=money
+                    money=money,
+                    kind=kind,
                 )
 
             # Define a check for the join view
@@ -8541,7 +8564,7 @@ class Battles(commands.Cog):
                 future,
                 Button(
                     style=discord.ButtonStyle.primary,
-                    label=_("Join the raidbattle!"),
+                    label=_("Join the solo raidbattle!") if solo else _("Join the raidbattle!"),
                     emoji="\U00002694",
                 ),
                 allowed=enemy,
@@ -8567,7 +8590,8 @@ class Battles(commands.Cog):
                 return
 
             ai_offer_task = None
-            ai_player = self.bot.get_cog("AIPlayer")
+            # Densetsu judges raidbattles with pets, so it sits out solo ones.
+            ai_player = None if solo else self.bot.get_cog("AIPlayer")
             if ai_player is not None:
                 ai_offer_task = ai_player.start_raidbattle_offer(
                     future=future,
@@ -8591,8 +8615,8 @@ class Battles(commands.Cog):
                 return await self._send_with_retry(
                     ctx,
                     content=
-                    _("No one wanted to join your raidbattle, {author}!").format(
-                        author=ctx.author.mention
+                    _("No one wanted to join your {kind}, {author}!").format(
+                        kind=kind, author=ctx.author.mention
                     ),
                     suppress_failure=True,
                 )
@@ -8613,8 +8637,12 @@ class Battles(commands.Cog):
                 ctx, 
                 player1=ctx.author,
                 player2=enemy_,
-                money=money
+                money=money,
+                **({"allow_pets": False} if solo else {}),
             )
+            if solo:
+                battle.config["allow_pets"] = False
+                battle.config["pets_continue_battle"] = False
             
             # Start the battle
             await battle.start_battle()
@@ -8632,8 +8660,8 @@ class Battles(commands.Cog):
                 await self._send_with_retry(
                     ctx,
                     content=
-                    _("{winner} won the raidbattle vs {loser}! Congratulations!").format(
-                        winner=winner.mention, loser=loser.mention
+                    _("{winner} won the {kind} vs {loser}! Congratulations!").format(
+                        kind=kind, winner=winner.mention, loser=loser.mention
                     ),
                     suppress_failure=True,
                 )
@@ -8650,8 +8678,8 @@ class Battles(commands.Cog):
                 await self._send_with_retry(
                     ctx,
                     content=
-                    _("The raidbattle between {p1} and {p2} ended in a tie! Money has been refunded.").format(
-                        p1=ctx.author.mention, p2=enemy_.mention
+                    _("The {kind} between {p1} and {p2} ended in a tie! Money has been refunded.").format(
+                        kind=kind, p1=ctx.author.mention, p2=enemy_.mention
                     ),
                     suppress_failure=True,
                 )
