@@ -1164,19 +1164,22 @@ class Raid(commands.Cog):
         participant_cash = int(participant_pool / participant_count) if participant_count > 0 else 0
         survivor_bonus_cash = int(survivor_pool / survivor_count) if survivor_count > 0 else 0
 
-        if participant_cash > 0 and participant_count > 0:
-            await self.bot.pool.execute(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=ANY($2);',
-                participant_cash,
-                all_participant_ids,
-            )
+        # One ledger row per player (the old bulk UPDATE ... ANY() hid who got what).
+        async with self.bot.pool.acquire() as conn:
+            async with conn.transaction():
+                if participant_cash > 0 and participant_count > 0:
+                    for user_id in all_participant_ids:
+                        await self.bot.apply_money(
+                            conn, "profile", user_id, participant_cash,
+                            "raid_spawn_cash", "raid_spawn_cash:participant",
+                        )
 
-        if survivor_bonus_cash > 0 and survivor_count > 0:
-            await self.bot.pool.execute(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=ANY($2);',
-                survivor_bonus_cash,
-                survivor_ids,
-            )
+                if survivor_bonus_cash > 0 and survivor_count > 0:
+                    for user_id in survivor_ids:
+                        await self.bot.apply_money(
+                            conn, "profile", user_id, survivor_bonus_cash,
+                            "raid_spawn_cash", "raid_spawn_cash:survivor",
+                        )
 
         return {
             "cash_pool_total": cash_pool_total,
@@ -1783,17 +1786,17 @@ class Raid(commands.Cog):
 
                                 # Refund previous bidder if exists
                                 if previous_amount > 0:
-                                    await conn.execute(
-                                        'UPDATE profile SET money = money + $1 WHERE "user" = $2;',
+                                    await self.bot.apply_money(
+                                        conn, "profile", previous_bidder,
                                         previous_amount,
-                                        previous_bidder,
+                                        "raid_bid_refund", "raid_auction",
                                     )
 
                                 # Deduct new bid from current bidder
-                                await conn.execute(
-                                    'UPDATE profile SET money = money - $1 WHERE "user" = $2;',
-                                    bid,
-                                    current_bidder,
+                                # (final winning bid is logged later; not re-applied)
+                                await self.bot.apply_money(
+                                    conn, "profile", current_bidder, -bid,
+                                    "raid_bid", "raid_auction",
                                 )
 
                         # Update highest bid OUTSIDE the database transaction
@@ -1892,11 +1895,11 @@ class Raid(commands.Cog):
 
                                 if bonus_multiplier > 0:
                                     bonus_amount = int(base_cash * bonus_multiplier)
-                                    await conn.execute(
-                                        'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                                        bonus_amount,
-                                        user.id
-                                    )
+                                    if bonus_amount > 0:
+                                        await self.bot.apply_money(
+                                            conn, "profile", user.id, bonus_amount,
+                                            "raid_class_bonus", "raid_class_bonus",
+                                        )
                                     # Announce bonus if there was one
                                     for channel_id in channels_ids:
                                         current_channel = self.bot.get_channel(channel_id)
@@ -2533,17 +2536,17 @@ class Raid(commands.Cog):
 
                                 # Refund previous bidder if exists
                                 if previous_amount > 0:
-                                    await conn.execute(
-                                        'UPDATE profile SET money = money + $1 WHERE "user" = $2;',
+                                    await self.bot.apply_money(
+                                        conn, "profile", previous_bidder,
                                         previous_amount,
-                                        previous_bidder,
+                                        "raid_bid_refund", "raid_auction",
                                     )
 
                                 # Deduct new bid from current bidder
-                                await conn.execute(
-                                    'UPDATE profile SET money = money - $1 WHERE "user" = $2;',
-                                    bid,
-                                    current_bidder,
+                                # (final winning bid is logged later; not re-applied)
+                                await self.bot.apply_money(
+                                    conn, "profile", current_bidder, -bid,
+                                    "raid_bid", "raid_auction",
                                 )
 
                                 # Update highest bid
@@ -2651,11 +2654,11 @@ class Raid(commands.Cog):
 
                                 if bonus_multiplier > 0:
                                     bonus_amount = int(base_cash * bonus_multiplier)
-                                    await conn.execute(
-                                        'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                                        bonus_amount,
-                                        user.id
-                                    )
+                                    if bonus_amount > 0:
+                                        await self.bot.apply_money(
+                                            conn, "profile", user.id, bonus_amount,
+                                            "raid_class_bonus", "raid_class_bonus",
+                                        )
                                     # Announce bonus if there was one
                                     for channel_id in channels_ids:
                                         channel = self.bot.get_channel(channel_id)
@@ -4241,11 +4244,13 @@ class Raid(commands.Cog):
                     )
                 # Reward the participants.
                 cash_reward = random.randint(20000, 50000)
-                await self.bot.pool.execute(
-                    'UPDATE profile SET money=money+$1 WHERE "user"=ANY($2);',
-                    cash_reward,
-                    users,
-                )
+                async with self.bot.pool.acquire() as conn:
+                    async with conn.transaction():
+                        for user_id in dict.fromkeys(users):
+                            await self.bot.apply_money(
+                                conn, "profile", user_id, cash_reward,
+                                "raid_sepulchure_cash", "raid_sepulchure",
+                            )
                 await ctx.send(
                     f"💰 All participants receive **${cash_reward}** as a token of Sepulchure's gratitude!"
                 )
@@ -5476,11 +5481,11 @@ class Raid(commands.Cog):
                         )
                         
                         # Give gold
-                        await conn.execute(
-                            'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                            gold_reward,
-                            user.id
-                        )
+                        if gold_reward > 0:
+                            await self.bot.apply_money(
+                                conn, "profile", user.id, gold_reward,
+                                "celestial_vault", "celestialvault",
+                            )
                         
                         # Apply XP boost
                         await self.bot.redis.execute_command(

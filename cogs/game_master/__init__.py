@@ -651,11 +651,11 @@ class GameMaster(commands.Cog):
                     total_refunded += int(defense_cost)
 
                 for guild_id, amount in refund_totals.items():
-                    await conn.execute(
-                        'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2;',
-                        amount,
-                        guild_id,
-                    )
+                    if amount > 0:
+                        await self.bot.apply_money(
+                            conn, "guild", guild_id, amount,
+                            "defense_refund", f"gm defense refund gm={ctx.author.id}",
+                        )
 
                 deleted_count = len(defense_rows)
                 await conn.execute("DELETE FROM defenses;")
@@ -1311,9 +1311,18 @@ class GameMaster(commands.Cog):
             permissions = ctx.channel.permissions_for(ctx.guild.me)
 
             if permissions.read_messages and permissions.send_messages:
-                await self.bot.pool.execute(
-                    'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;', money, other.id
-                )
+                if money == 0:
+                    return await self._safe_ctx_send(ctx, "Amount cannot be zero.")
+                async with self.bot.pool.acquire() as conn:
+                    await self.bot.apply_money(
+                        conn,
+                        "profile",
+                        other.id,
+                        money,
+                        "gm_give",
+                        f"gmgive gm={ctx.author.id} reason="
+                        f"{(reason or ctx.message.jump_url)[:200]}",
+                    )
                 await self._safe_ctx_send(
                     ctx,
                     _(
@@ -1421,15 +1430,19 @@ class GameMaster(commands.Cog):
                 # ---------------------------------
                 # ONE database query for whole batch
                 # ---------------------------------
-                await self.bot.pool.execute(
-                    '''
-                    UPDATE profile
-                    SET "money" = "money" + $1
-                    WHERE "user" = ANY($2::bigint[]);
-                    ''',
-                    money,
-                    valid_ids,
-                )
+                # One ledger row per user, all in a single transaction.
+                async with self.bot.pool.acquire() as conn:
+                    async with conn.transaction():
+                        for valid_id in valid_ids:
+                            await self.bot.apply_money(
+                                conn,
+                                "profile",
+                                valid_id,
+                                money,
+                                "gm_give",
+                                f"martigive gm={ctx.author.id} reason="
+                                f"{(reason or ctx.message.jump_url)[:200]}",
+                            )
 
                 total_given = money * len(valid_ids)
 
@@ -1672,9 +1685,18 @@ class GameMaster(commands.Cog):
 
             Only Game Masters can use this command."""
         )
-        await self.bot.pool.execute(
-            'UPDATE profile SET "money"="money"-$1 WHERE "user"=$2;', money, other.id
-        )
+        if money == 0:
+            return await self._safe_ctx_send(ctx, "Amount cannot be zero.")
+        async with self.bot.pool.acquire() as conn:
+            await self.bot.apply_money(
+                conn,
+                "profile",
+                other.id,
+                -money,
+                "gm_remove",
+                f"gmremove gm={ctx.author.id} reason="
+                f"{(reason or ctx.message.jump_url)[:200]}",
+            )
         await self._safe_ctx_send(
             ctx,
             _("Successfully removed **${money}** from **{other}**.").format(
@@ -3603,10 +3625,8 @@ class GameMaster(commands.Cog):
                 )
             elif reward == "money":
                 money = new_level * 1000
-                await conn.execute(
-                    'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                    money,
-                    target.id,
+                await self.bot.apply_money(
+                    conn, "profile", target.id, money, "level_up", "gm level_up"
                 )
                 await self.bot.log_transaction(
                     ctx,

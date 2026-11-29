@@ -196,17 +196,17 @@ class PvPBattle(Battle):
                 
                 # Handle money rewards if there's money involved
                 if self.money > 0:
-                    await conn.execute(
-                        'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                        self.money * 2,
-                        winner.id,
+                    payout = self.money * 2
+                    await self.ctx.bot.apply_money(
+                        conn, "profile", winner.id, payout,
+                        "battle_payout", "pvp battle",
                     )
                     await self.ctx.bot.log_transaction(
                         self.ctx,
                         from_=loser.id,
                         to=winner.id,
                         subject="Battle Bet",
-                        data={"Gold": self.money},
+                        data={"Gold": payout},
                         conn=conn,
                     )
             
@@ -224,13 +224,14 @@ class PvPBattle(Battle):
             loser = self.player2.user
         elif await self.is_timed_out():
             # It's a tie - refund money
-            async with self.ctx.bot.pool.acquire() as conn:
-                await conn.execute(
-                    'UPDATE profile SET "money"="money"+$1 WHERE "user" IN ($2, $3);',
-                    self.money,
-                    self.player1.user.id,
-                    self.player2.user.id
-                )
+            if self.money > 0:
+                async with self.ctx.bot.pool.acquire() as conn:
+                    async with conn.transaction():
+                        for refund_user in (self.player1.user, self.player2.user):
+                            await self.ctx.bot.apply_money(
+                                conn, "profile", refund_user.id, self.money,
+                                "battle_refund", "pvp battle",
+                            )
             # Save final battle state to database for replay
             await self.save_battle_to_database()
             return None
@@ -261,17 +262,17 @@ class PvPBattle(Battle):
             
             # Handle money rewards if there's money involved
             if self.money > 0:
-                await conn.execute(
-                    'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                    self.money * 2,
-                    winner.id,
+                payout = self.money * 2
+                await self.ctx.bot.apply_money(
+                    conn, "profile", winner.id, payout,
+                    "battle_payout", "pvp battle",
                 )
                 await self.ctx.bot.log_transaction(
                     self.ctx,
                     from_=loser.id,
                     to=winner.id,
                     subject="Battle Bet",
-                    data={"Gold": self.money},
+                    data={"Gold": payout},
                     conn=conn,
                 )
         

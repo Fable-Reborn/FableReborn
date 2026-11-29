@@ -374,11 +374,11 @@ class ActiveAdventure:
             # The adventure end reward
             money = random.randint(val * 80, val * 215)
         async with self.ctx.bot.pool.acquire() as conn:
-            await conn.execute(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                money,
-                self.ctx.author.id,
-            )
+            if money > 0:
+                await self.ctx.bot.apply_money(
+                    conn, "profile", self.ctx.author.id, money,
+                    "adventure_reward", "adventure",
+                )
             await self.ctx.bot.log_transaction(
                 self.ctx,
                 from_=1,
@@ -1818,11 +1818,11 @@ class Adventure(commands.Cog):
                     storage_type = "loot"
 
                 if guild := ctx.character_data["guild"]:
-                    await conn.execute(
-                        'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2;',
-                        int(gold / 10),
-                        guild,
-                    )
+                    if int(gold / 10) > 0:
+                        await self.bot.apply_money(
+                            conn, "guild", guild, int(gold / 10),
+                            "adventure_guild_share", f"adventure by {ctx.author.id}",
+                        )
 
                 if self._is_event_enabled("halloween"):
                     bones = max(1, int(num ** 1.2 * random.randint(1, 8) * 0.75))
@@ -1843,10 +1843,14 @@ class Adventure(commands.Cog):
                             ctx.author.id,
                         )
 
+                if gold > 0:
+                    await self.bot.apply_money(
+                        conn, "profile", ctx.author.id, int(gold),
+                        "adventure_reward", "adventure",
+                    )
                 await conn.execute(
-                    'UPDATE profile SET "money"="money"+$1, "xp"="xp"+$2,'
-                    ' "completed"="completed"+1 WHERE "user"=$3;',
-                    gold,
+                    'UPDATE profile SET "xp"="xp"+$1,'
+                    ' "completed"="completed"+1 WHERE "user"=$2;',
                     xp,
                     ctx.author.id,
                 )
@@ -1863,12 +1867,22 @@ class Adventure(commands.Cog):
                 )
 
                 if partner := ctx.character_data["marriage"]:
-                    await conn.execute(
-                        'UPDATE profile SET "money"="money"+($1*(1+"lovescore"/1000000))'
+                    # Same formula as before, evaluated in SQL so rounding is unchanged.
+                    partner_bonus = await conn.fetchval(
+                        'SELECT ($1*(1+"lovescore"/1000000))::bigint FROM profile'
                         ' WHERE "user"=$2;',
                         int(gold / 2),
                         partner,
                     )
+                    if partner_bonus:
+                        await self.bot.apply_money(
+                            conn,
+                            "profile",
+                            partner,
+                            partner_bonus,
+                            "adventure_partner",
+                            f"adventure by {ctx.author.id}",
+                        )
 
                 await self.bot.log_transaction(
                     ctx,

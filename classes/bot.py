@@ -240,6 +240,8 @@ class Bot(commands.AutoShardedBot):
             **second_database_creds, min_size=10, max_size=20, command_timeout=60.0
         )
 
+        await self._ensure_gold_ledger()
+
         # config.toml's cogs, plus the extra ones listed in utils/boot_cogs.py (EXTRA_COGS) that it doesn't name.
         extensions = boot_cogs.with_extras(self.config.bot.initial_extensions)
         # The armory stays closed until a GM runs `$gear switch on`.
@@ -255,6 +257,147 @@ class Bot(commands.AutoShardedBot):
         self.redis_version = await self.get_redis_version()
         await self.load_bans()
 
+
+    async def _ensure_gold_ledger(self) -> None:
+        """Audit ledger of every profile/guild money change (see apply_money).
+
+        Rows with a NULL reason are gold changes from call sites that have not
+        been moved to apply_money yet; that is the alert, not an error.
+        """
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS gold_ledger (
+                        id bigserial PRIMARY KEY,
+                        at timestamptz NOT NULL DEFAULT now(),
+                        holder_kind text NOT NULL CHECK (holder_kind IN ('profile', 'guild')),
+                        holder_id bigint NOT NULL,
+                        balance_before bigint NOT NULL,
+                        balance_after bigint NOT NULL,
+                        delta bigint NOT NULL,
+                        reason text NULL,
+                        command text NULL,
+                        db_txid bigint NOT NULL
+                    );
+                    """
+                )
+                await conn.execute(
+                    """
+                    CREATE INDEX IF NOT EXISTS gold_ledger_holder_idx
+                    ON gold_ledger (holder_kind, holder_id, id);
+                    """
+                )
+                await conn.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION gold_ledger_profile_fn() RETURNS trigger AS $$
+                    BEGIN
+                        INSERT INTO gold_ledger
+                            (holder_kind, holder_id, balance_before, balance_after,
+                             delta, reason, command, db_txid)
+                        VALUES
+                            ('profile', NEW."user", OLD.money, NEW.money,
+                             NEW.money - OLD.money,
+                             nullif(current_setting('fable.gold_reason', true), ''),
+                             nullif(current_setting('fable.gold_command', true), ''),
+                             txid_current());
+                        RETURN NULL;
+                    END;
+                    $$ LANGUAGE plpgsql;
+                    """
+                )
+                await conn.execute(
+                    """
+                    CREATE OR REPLACE FUNCTION gold_ledger_guild_fn() RETURNS trigger AS $$
+                    BEGIN
+                        INSERT INTO gold_ledger
+                            (holder_kind, holder_id, balance_before, balance_after,
+                             delta, reason, command, db_txid)
+                        VALUES
+                            ('guild', NEW.id, OLD.money, NEW.money,
+                             NEW.money - OLD.money,
+                             nullif(current_setting('fable.gold_reason', true), ''),
+                             nullif(current_setting('fable.gold_command', true), ''),
+                             txid_current());
+                        RETURN NULL;
+                    END;
+                    $$ LANGUAGE plpgsql;
+                    """
+                )
+                await conn.execute(
+                    "DROP TRIGGER IF EXISTS gold_ledger_profile_trg ON profile;"
+                )
+                await conn.execute(
+                    """
+                    CREATE TRIGGER gold_ledger_profile_trg
+                    AFTER UPDATE OF money ON profile
+                    FOR EACH ROW
+                    WHEN (OLD.money IS DISTINCT FROM NEW.money)
+                    EXECUTE FUNCTION gold_ledger_profile_fn();
+                    """
+                )
+                await conn.execute(
+                    "DROP TRIGGER IF EXISTS gold_ledger_guild_trg ON guild;"
+                )
+                await conn.execute(
+                    """
+                    CREATE TRIGGER gold_ledger_guild_trg
+                    AFTER UPDATE OF money ON guild
+                    FOR EACH ROW
+                    WHEN (OLD.money IS DISTINCT FROM NEW.money)
+                    EXECUTE FUNCTION gold_ledger_guild_fn();
+                    """
+                )
+
+    async def apply_money(
+        self,
+        conn,
+        holder_kind: str,
+        holder_id: int,
+        delta: int,
+        reason: str,
+        command: str | None = None,
+    ) -> int:
+        """Add ``delta`` gold to a profile or guild and name the source in gold_ledger.
+
+        Uses the caller's connection; the settings are transaction-local, so call
+        this inside ``conn.transaction()`` when the change must be atomic with
+        other writes. Returns the new balance."""
+        delta = int(delta)
+        if delta == 0:
+            raise ValueError("apply_money: delta must not be zero")
+        if holder_kind == "profile":
+            query = (
+                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2 '
+                'RETURNING "money";'
+            )
+        elif holder_kind == "guild":
+            query = (
+                'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2 '
+                'RETURNING "money";'
+            )
+        else:
+            raise ValueError(f"apply_money: unknown holder_kind {holder_kind!r}")
+        # set_config(..., true) only lives until the end of the current
+        # transaction. Outside one it would vanish before the UPDATE, so always
+        # open one here (a savepoint when the caller already has a transaction).
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT set_config('fable.gold_reason', $1, true), "
+                "set_config('fable.gold_command', $2, true);",
+                str(reason or ""),
+                str(command or ""),
+            )
+            new_balance = await conn.fetchval(query, delta, int(holder_id))
+            # Clear them so a later unconverted UPDATE in the caller's own
+            # transaction is not mislabelled with this reason.
+            await conn.execute(
+                "SELECT set_config('fable.gold_reason', '', true), "
+                "set_config('fable.gold_command', '', true);"
+            )
+        if new_balance is None:
+            raise LookupError(f"apply_money: no {holder_kind} row for {holder_id}")
+        return new_balance
 
     async def get_redis_version(self):
         """Parses the Redis version out of the INFO command"""
@@ -905,10 +1048,8 @@ class Bot(commands.AutoShardedBot):
             )
         elif reward == "money":
             money = new_level * 1000
-            await conn.execute(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                money,
-                ctx.author.id,
+            await self.apply_money(
+                conn, "profile", ctx.author.id, money, "level_up", "level_up"
             )
             await self.log_transaction(
                 ctx,
@@ -1076,10 +1217,8 @@ class Bot(commands.AutoShardedBot):
             await self.create_item(**item)
         elif reward == "money":
             money = new_level * 1000
-            await conn.execute(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                money,
-                user_id,
+            await self.apply_money(
+                conn, "profile", user_id, money, "level_up", "level_up"
             )
             reward_text = f"**${money}**"
 
@@ -1686,26 +1825,12 @@ class Bot(commands.AutoShardedBot):
         from_ = from_.id if isinstance(from_, (discord.Member, discord.User)) else from_
         to = to.id if isinstance(to, (discord.Member, discord.User)) else to
         timestamp = datetime.datetime.now()
-        assert subject in [
-            "crates",
-            "money",
-            "shop",
-            "offer",
-            "guild invest",
-            "guild pay",
-            "gambling",
-            "bid",
-            "bid_refund",
-            "item",
-            "adventure",
-            "merch",
-            "sacrifice",
-            "exchange",
-            "trade",
-            "alliance",
-            "raid",
-            "raffle",
-        ]
+        # No subject allowlist: a new subject string must never fail the money
+        # movement that already happened (this used to assert).
+        if not isinstance(subject, str) or not subject:
+            logging.getLogger(__name__).warning(
+                "log_transaction called with unusual subject %r", subject
+            )
 
         id_map = {
             0: "Guild Bank",

@@ -2454,23 +2454,22 @@ class Guild(commands.Cog):
             if money1 < amount or money2 < amount:
                 return await ctx.send(_("Some guild spent the money??? Bad looser!"))
             if wins1 > wins2:
-                if money1 + amount <= bank1:
-                    await conn.execute(
-                        'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2;',
-                        amount,
-                        guild1["id"],
+                if amount > 0:
+                    if money1 + amount <= bank1:
+                        await self.bot.apply_money(
+                            conn, "guild", guild1["id"], amount,
+                            "guild_battle_win", "guild battle",
+                        )
+                    else:
+                        # Bank is over its cap, so the gold goes to the challenger.
+                        await self.bot.apply_money(
+                            conn, "profile", ctx.author.id, amount,
+                            "guild_battle_payout", "guild battle",
+                        )
+                    await self.bot.apply_money(
+                        conn, "guild", guild2["id"], -amount,
+                        "guild_battle_loss", "guild battle",
                     )
-                else:
-                    await conn.execute(
-                        'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                        amount,
-                        ctx.author.id,
-                    )
-                await conn.execute(
-                    'UPDATE guild SET "money"="money"-$1 WHERE "id"=$2;',
-                    amount,
-                    guild2["id"],
-                )
                 await conn.execute(
                     'UPDATE guild SET "wins"="wins"+1 WHERE "id"=$1;', guild1["id"]
                 )
@@ -2483,23 +2482,22 @@ class Guild(commands.Cog):
                     f"**{guild1['name']}** won against **{guild2['name']}**."
                 )
             elif wins2 > wins1:
-                if money2 + amount <= bank2:
-                    await conn.execute(
-                        'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2;',
-                        amount,
-                        guild2["id"],
+                if amount > 0:
+                    if money2 + amount <= bank2:
+                        await self.bot.apply_money(
+                            conn, "guild", guild2["id"], amount,
+                            "guild_battle_win", "guild battle",
+                        )
+                    else:
+                        # Bank is over its cap, so the gold goes to the challenged leader.
+                        await self.bot.apply_money(
+                            conn, "profile", enemy.id, amount,
+                            "guild_battle_payout", "guild battle",
+                        )
+                    await self.bot.apply_money(
+                        conn, "guild", guild1["id"], -amount,
+                        "guild_battle_loss", "guild battle",
                     )
-                else:
-                    await conn.execute(
-                        'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                        amount,
-                        enemy.id,
-                    )
-                await conn.execute(
-                    'UPDATE guild SET "money"="money"-$1 WHERE "id"=$2;',
-                    amount,
-                    guild1["id"],
-                )
                 await conn.execute(
                     'UPDATE guild SET "wins"="wins"+1 WHERE "id"=$1;', guild2["id"]
                 )

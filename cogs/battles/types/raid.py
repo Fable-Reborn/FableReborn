@@ -567,12 +567,12 @@ class RaidBattle(Battle):
                 
                 # Refund money to all players
                 async with self.ctx.bot.pool.acquire() as conn:
-                    for player_id in player_ids:
-                        await conn.execute(
-                            'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                            self.money,
-                            player_id
-                        )
+                    async with conn.transaction():
+                        for player_id in player_ids:
+                            await self.ctx.bot.apply_money(
+                                conn, "profile", player_id, self.money,
+                                "battle_refund", "raid battle",
+                            )
             
             return None
         
@@ -631,22 +631,25 @@ class RaidBattle(Battle):
                         )
                     # Handle money rewards if there's money involved
                     if self.money > 0:
-                        for winner_id in winner_ids:
-                            await conn.execute(
-                                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2;',
-                                self.money * 2 / len(winner_ids),  # Split the money among winners
-                                winner_id,
+                        # Split the pot among winners (whole gold only)
+                        share = (self.money * 2) // len(winner_ids)
+                        if share > 0:
+                            for winner_id in winner_ids:
+                                await self.ctx.bot.apply_money(
+                                    conn, "profile", winner_id, share,
+                                    "battle_payout", "raid battle",
+                                )
+
+                            # Log the amount actually added to the first winner
+                            # (same share every winner received).
+                            await self.ctx.bot.log_transaction(
+                                self.ctx,
+                                from_=loser.id,
+                                to=winner.id,
+                                subject="RaidBattle Bet",
+                                data={"Gold": share, "Winners": len(winner_ids)},
+                                conn=conn,
                             )
-                        
-                        # Log the transaction for first player only (for simplicity)
-                        await self.ctx.bot.log_transaction(
-                            self.ctx,
-                            from_=loser.id,
-                            to=winner.id,
-                            subject="RaidBattle Bet",
-                            data={"Gold": self.money},
-                            conn=conn,
-                        )
         
         return winner, loser
     

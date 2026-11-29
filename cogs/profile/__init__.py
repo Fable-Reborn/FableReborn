@@ -7761,27 +7761,35 @@ class Profile(commands.Cog):
             )
         if ctx.character_data["money"] < money:
             return await ctx.send(_("You are too poor."))
-        async with self.bot.pool.acquire() as conn:
-            authormoney = await conn.fetchval(
-                'UPDATE profile SET "money"="money"-$1 WHERE "user"=$2 RETURNING'
-                ' "money";',
-                money,
-                ctx.author.id,
-            )
-            othermoney = await conn.fetchval(
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2 RETURNING'
-                ' "money";',
-                money,
-                other.id,
-            )
-            await self.bot.log_transaction(
-                ctx,
-                from_=ctx.author,
-                to=other,
-                subject="give money",
-                data={"Gold": money},
-                conn=conn,
-            )
+        class _TooPoor(Exception):
+            pass
+
+        try:
+            # Debit, credit and the transactions row are one transaction: if any
+            # of them fails, the gold is rolled back.
+            async with self.bot.pool.acquire() as conn:
+                async with conn.transaction():
+                    authormoney = await self.bot.apply_money(
+                        conn, "profile", ctx.author.id, -money, "give", "give"
+                    )
+                    if authormoney < 0:
+                        raise _TooPoor()
+                    othermoney = await self.bot.apply_money(
+                        conn, "profile", other.id, money, "give", "give"
+                    )
+                    # ctx=None so a failed insert raises (and rolls back) instead
+                    # of being sent to the channel and swallowed.
+                    await self.bot.log_transaction(
+                        None,
+                        from_=ctx.author,
+                        to=other,
+                        subject="give money",
+                        data={"Gold": money},
+                        conn=conn,
+                        command_name="give",
+                    )
+        except _TooPoor:
+            return await ctx.send(_("You are too poor."))
         await ctx.send(
             _(
                 "Success!\n{other} now has **${othermoney}**, you now have"
