@@ -572,6 +572,7 @@ class RaidBattle(Battle):
                             await self.ctx.bot.apply_money(
                                 conn, "profile", player_id, self.money,
                                 "battle_refund", "raid battle",
+                                missing_ok=True,
                             )
             
             return None
@@ -638,6 +639,7 @@ class RaidBattle(Battle):
                                 await self.ctx.bot.apply_money(
                                     conn, "profile", winner_id, share,
                                     "battle_payout", "raid battle",
+                                    missing_ok=True,
                                 )
 
                             # Log the amount actually added to the first winner

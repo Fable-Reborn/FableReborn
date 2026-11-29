@@ -1442,6 +1442,7 @@ class GameMaster(commands.Cog):
                                 "gm_give",
                                 f"martigive gm={ctx.author.id} reason="
                                 f"{(reason or ctx.message.jump_url)[:200]}",
+                                missing_ok=True,
                             )
 
                 total_given = money * len(valid_ids)

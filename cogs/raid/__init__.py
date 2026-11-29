@@ -1172,6 +1172,7 @@ class Raid(commands.Cog):
                         await self.bot.apply_money(
                             conn, "profile", user_id, participant_cash,
                             "raid_spawn_cash", "raid_spawn_cash:participant",
+                            missing_ok=True,
                         )
 
                 if survivor_bonus_cash > 0 and survivor_count > 0:
@@ -1179,6 +1180,7 @@ class Raid(commands.Cog):
                         await self.bot.apply_money(
                             conn, "profile", user_id, survivor_bonus_cash,
                             "raid_spawn_cash", "raid_spawn_cash:survivor",
+                            missing_ok=True,
                         )
 
         return {
@@ -4250,6 +4252,7 @@ class Raid(commands.Cog):
                             await self.bot.apply_money(
                                 conn, "profile", user_id, cash_reward,
                                 "raid_sepulchure_cash", "raid_sepulchure",
+                                missing_ok=True,
                             )
                 await ctx.send(
                     f"💰 All participants receive **${cash_reward}** as a token of Sepulchure's gratitude!"
@@ -5485,6 +5488,7 @@ class Raid(commands.Cog):
                             await self.bot.apply_money(
                                 conn, "profile", user.id, gold_reward,
                                 "celestial_vault", "celestialvault",
+                                missing_ok=True,
                             )
                         
                         # Apply XP boost

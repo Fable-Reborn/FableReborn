@@ -1869,7 +1869,7 @@ class Adventure(commands.Cog):
                 if partner := ctx.character_data["marriage"]:
                     # Same formula as before, evaluated in SQL so rounding is unchanged.
                     partner_bonus = await conn.fetchval(
-                        'SELECT ($1*(1+"lovescore"/1000000))::bigint FROM profile'
+                        'SELECT ($1::bigint*(1+"lovescore"/1000000))::bigint FROM profile'
                         ' WHERE "user"=$2;',
                         int(gold / 2),
                         partner,

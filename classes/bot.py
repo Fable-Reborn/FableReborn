@@ -266,6 +266,8 @@ class Bot(commands.AutoShardedBot):
         """
         async with self.pool.acquire() as conn:
             async with conn.transaction():
+                # Serialize concurrent startups (several bot processes).
+                await conn.execute("SELECT pg_advisory_xact_lock(7340211);")
                 await conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS gold_ledger (
@@ -324,30 +326,28 @@ class Bot(commands.AutoShardedBot):
                     $$ LANGUAGE plpgsql;
                     """
                 )
-                await conn.execute(
-                    "DROP TRIGGER IF EXISTS gold_ledger_profile_trg ON profile;"
-                )
-                await conn.execute(
-                    """
-                    CREATE TRIGGER gold_ledger_profile_trg
-                    AFTER UPDATE OF money ON profile
-                    FOR EACH ROW
-                    WHEN (OLD.money IS DISTINCT FROM NEW.money)
-                    EXECUTE FUNCTION gold_ledger_profile_fn();
-                    """
-                )
-                await conn.execute(
-                    "DROP TRIGGER IF EXISTS gold_ledger_guild_trg ON guild;"
-                )
-                await conn.execute(
-                    """
-                    CREATE TRIGGER gold_ledger_guild_trg
-                    AFTER UPDATE OF money ON guild
-                    FOR EACH ROW
-                    WHEN (OLD.money IS DISTINCT FROM NEW.money)
-                    EXECUTE FUNCTION gold_ledger_guild_fn();
-                    """
-                )
+                # Only create each trigger when missing: DROP TRIGGER would take
+                # a heavy lock on profile/guild on every restart.
+                for trigger, table, fn in (
+                    ("gold_ledger_profile_trg", "profile", "gold_ledger_profile_fn"),
+                    ("gold_ledger_guild_trg", "guild", "gold_ledger_guild_fn"),
+                ):
+                    exists = await conn.fetchval(
+                        "SELECT 1 FROM pg_trigger WHERE tgname = $1 "
+                        "AND tgrelid = $2::regclass AND NOT tgisinternal;",
+                        trigger,
+                        table,
+                    )
+                    if not exists:
+                        await conn.execute(
+                            f"""
+                            CREATE TRIGGER {trigger}
+                            AFTER UPDATE OF money ON {table}
+                            FOR EACH ROW
+                            WHEN (OLD.money IS DISTINCT FROM NEW.money)
+                            EXECUTE FUNCTION {fn}();
+                            """
+                        )
 
     async def apply_money(
         self,
@@ -357,7 +357,9 @@ class Bot(commands.AutoShardedBot):
         delta: int,
         reason: str,
         command: str | None = None,
-    ) -> int:
+        *,
+        missing_ok: bool = False,
+    ) -> int | None:
         """Add ``delta`` gold to a profile or guild and name the source in gold_ledger.
 
         Uses the caller's connection; the settings are transaction-local, so call
@@ -367,35 +369,34 @@ class Bot(commands.AutoShardedBot):
         if delta == 0:
             raise ValueError("apply_money: delta must not be zero")
         if holder_kind == "profile":
-            query = (
-                'UPDATE profile SET "money"="money"+$1 WHERE "user"=$2 '
-                'RETURNING "money";'
-            )
+            table, key = "profile", "user"
         elif holder_kind == "guild":
-            query = (
-                'UPDATE guild SET "money"="money"+$1 WHERE "id"=$2 '
-                'RETURNING "money";'
-            )
+            table, key = "guild", "id"
         else:
             raise ValueError(f"apply_money: unknown holder_kind {holder_kind!r}")
-        # set_config(..., true) only lives until the end of the current
-        # transaction. Outside one it would vanish before the UPDATE, so always
-        # open one here (a savepoint when the caller already has a transaction).
-        async with conn.transaction():
-            await conn.execute(
-                "SELECT set_config('fable.gold_reason', $1, true), "
-                "set_config('fable.gold_command', $2, true);",
-                str(reason or ""),
-                str(command or ""),
-            )
-            new_balance = await conn.fetchval(query, delta, int(holder_id))
-            # Clear them so a later unconverted UPDATE in the caller's own
-            # transaction is not mislabelled with this reason.
+        # One statement: the CTE sets the labels (transaction-local), and the
+        # AFTER ROW trigger runs at the end of this same statement, so it sees
+        # them. Outside a caller's transaction the statement is its own
+        # transaction, so no explicit BEGIN/SAVEPOINT round trips are needed.
+        query = (
+            "WITH cfg AS (SELECT set_config('fable.gold_reason', $3, true) AS r, "
+            "set_config('fable.gold_command', $4, true) AS c) "
+            f'UPDATE {table} SET "money"="money"+$1 FROM cfg '
+            f'WHERE {table}."{key}"=$2 RETURNING {table}."money";'
+        )
+        new_balance = await conn.fetchval(
+            query, delta, int(holder_id), str(reason or ""), str(command or "")
+        )
+        if conn.is_in_transaction():
+            # Clear the labels so a later unconverted UPDATE in the caller's
+            # transaction is not mislabelled (only needed inside a transaction).
             await conn.execute(
                 "SELECT set_config('fable.gold_reason', '', true), "
                 "set_config('fable.gold_command', '', true);"
             )
         if new_balance is None:
+            if missing_ok:
+                return None
             raise LookupError(f"apply_money: no {holder_kind} row for {holder_id}")
         return new_balance
 
