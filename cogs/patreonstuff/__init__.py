@@ -4,6 +4,8 @@ import asyncpg
 from datetime import datetime, time, timedelta
 import asyncio
 
+from classes import alt_tiers
+
 class PatreonStuff(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -60,6 +62,9 @@ class PatreonStuff(commands.Cog):
 
         async with self.bot.pool.acquire() as connection:
             try:
+                # Alts borrowing a Legendary main's tier have no donor role of their own.
+                borrowing = await alt_tiers.granted_alts(connection)
+
                 # Fetch all members to minimize API calls
                 async for member in guild.fetch_members(limit=None):
                     if member.id in self.EXCLUDED_USER_IDS:
@@ -80,6 +85,16 @@ class PatreonStuff(commands.Cog):
                     )
 
                     current_tier = record['tier'] if record else 0
+
+                    if (
+                        member.id in borrowing
+                        and current_tier == alt_tiers.LEGENDARY
+                        and user_tier < alt_tiers.LEGENDARY
+                    ):
+                        # Leave the borrowed Legendary alone; the alt sync takes it back
+                        # when the main lapses, and this is the tier it returns to.
+                        await alt_tiers.remember_own_tier(connection, member.id, user_tier)
+                        continue
 
                     if user_tier != current_tier:
                         # Update tier in the database

@@ -92,6 +92,26 @@ async def own_tier(bot, user_id: int) -> int | None:
     return max(int(previous or 0), int(status.get("tier") or 0), 1 if status.get("booster") else 0)
 
 
+async def granted_alts(conn) -> set[int]:
+    """Alts that currently borrow Legendary from their main."""
+    import asyncpg
+
+    try:
+        rows = await conn.fetch("SELECT alt FROM alt_tier_grants")
+    except asyncpg.UndefinedTableError:
+        return set()
+    return {int(row["alt"]) for row in rows}
+
+
+async def remember_own_tier(conn, alt: int, tier: int) -> None:
+    """A role sync found the alt's own tier: keep Legendary, give back this tier later."""
+    await conn.execute(
+        "UPDATE alt_tier_grants SET previous_tier = $2 WHERE alt = $1 AND previous_tier <> $2",
+        int(alt),
+        int(tier or 0),
+    )
+
+
 MAINS_BELOW_LEGENDARY_SQL = """
 SELECT l.main
   FROM alt_links l

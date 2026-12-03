@@ -105,5 +105,79 @@ class WiringTests(unittest.TestCase):
         self.assertTrue(alt.Alt.alt_perks.hidden)
 
 
+class RoleSyncKeepsGrantTests(unittest.IsolatedAsyncioTestCase):
+    """The 5-minute role sync in patreonstuff used to wipe a borrowed Legendary back to 0."""
+
+    async def run_sync(self, members, tiers, grants):
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock
+
+        import cogs.patreonstuff as ps
+
+        updates, remembered = [], []
+
+        class Conn:
+            async def fetch(self, sql, *args):
+                assert "alt_tier_grants" in sql
+                return [{"alt": a} for a in grants]
+
+            async def fetchrow(self, sql, user_id):
+                return {"tier": tiers[user_id]} if user_id in tiers else None
+
+            async def execute(self, sql, *args):
+                if "alt_tier_grants" in sql:
+                    remembered.append(args)
+                elif "UPDATE profile" in sql:
+                    updates.append((args[1], args[0]))
+
+        @asynccontextmanager
+        async def acquire():
+            yield Conn()
+
+        roles = {10: SimpleNamespace(id=10)}
+
+        async def fetch_members(limit=None):
+            for m in members:
+                yield m
+
+        guild = SimpleNamespace(get_role=roles.get, fetch_members=fetch_members)
+        cog = ps.PatreonStuff.__new__(ps.PatreonStuff)
+        cog.bot = SimpleNamespace(
+            get_guild=lambda gid: guild,
+            pool=SimpleNamespace(acquire=acquire),
+            get_effective_donator_tier=AsyncMock(return_value=0),
+        )
+        cog.guild_id = 1
+        cog.EXCLUDED_USER_IDS = set()
+        cog.ROLE_TIER_MAPPING = {10: 2}
+        await ps.PatreonStuff.periodic_tier_assignment.coro(cog)
+        return updates, remembered
+
+    async def test_borrowing_alt_keeps_legendary(self):
+        from types import SimpleNamespace
+
+        alt = SimpleNamespace(id=5, roles=[])
+        updates, remembered = await self.run_sync([alt], {5: 4}, grants=[5])
+        self.assertEqual([], updates)
+        self.assertEqual([(5, 0)], remembered)
+
+    async def test_alt_with_own_role_remembers_it(self):
+        from types import SimpleNamespace
+
+        alt = SimpleNamespace(id=5, roles=[SimpleNamespace(id=10)])
+        updates, remembered = await self.run_sync([alt], {5: 4}, grants=[5])
+        self.assertEqual([], updates)
+        self.assertEqual([(5, 2)], remembered)
+
+    async def test_everyone_else_still_follows_their_roles(self):
+        from types import SimpleNamespace
+
+        lapsed = SimpleNamespace(id=6, roles=[])
+        updates, remembered = await self.run_sync([lapsed], {6: 4}, grants=[5])
+        self.assertEqual([(6, 0)], updates)
+        self.assertEqual([], remembered)
+
+
 if __name__ == "__main__":
     unittest.main()
