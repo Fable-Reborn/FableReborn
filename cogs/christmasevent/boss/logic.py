@@ -32,6 +32,7 @@ class BossState:
     day_damage: dict = field(default_factory=dict)  # (user_id, day) -> counted damage
     capped_days: dict = field(default_factory=dict)  # user_id -> days that hit the cap
     final_damage: dict = field(default_factory=dict)  # team name -> damage in the finale
+    player_final_damage: dict = field(default_factory=dict)  # user_id -> their damage in the finale
     last_strike: dict = field(default_factory=dict)  # user_id -> timestamp
     shards: dict = field(default_factory=dict)  # user_id -> Krampus shards found in presents
 
@@ -127,6 +128,7 @@ def strike(state: BossState, user_id: int, now: float, rng) -> int:
     state.last_strike[user_id] = now
     team = state.teams[user_id]
     state.final_damage[team] = state.final_damage.get(team, 0) + damage
+    state.player_final_damage[user_id] = state.player_final_damage.get(user_id, 0) + damage
     state.hp -= damage
     if state.hp <= 0:
         state.hp = 0
@@ -159,3 +161,16 @@ def rewards_for(state: BossState) -> dict:
         "pet": team_members,
         "devoted": devoted,
     }
+
+
+def season_damage(state: BossState) -> dict:
+    """user_id -> damage counted over the season (after daily caps)."""
+    totals = {}
+    for (user_id, _day), amount in state.day_damage.items():
+        totals[user_id] = totals.get(user_id, 0) + amount
+    return totals
+
+
+def ranking(scores: dict) -> list:
+    """[(user_id, score), ...] highest first. Ties keep a stable order by user id."""
+    return sorted(((user, score) for user, score in scores.items() if score > 0), key=lambda pair: (-pair[1], pair[0]))

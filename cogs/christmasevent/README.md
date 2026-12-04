@@ -62,6 +62,7 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `calendar`, `calendarreset` | players / test | Your advent shelf. Reset clears your own claims (test mode). |
 | `calendarday [n]`, `calendargrants` | GM test | Pretend it is day n. Show what would have been granted. |
 | `krampus` | anyone | The tracker: health, phase, and team standings. |
+| `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 present openers and golden finders. Players are tagged but not pinged. |
 | `krampus assign @a @b ...` | GM | Snake-draft the listed players into two teams. Most active first. |
 | `krampus damage <amount> @player` | GM | Add damage, subject to the daily cap. |
 | `krampus finale` | GM | Start the final fight once Krampus is vulnerable. |

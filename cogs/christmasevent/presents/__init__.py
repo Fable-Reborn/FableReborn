@@ -90,6 +90,9 @@ class ChristmasPresents(commands.Cog):
         self.rounds: dict[int, PresentRound] = {}
         # user_id -> time of their last open. Shared across rounds.
         self.last_open: dict[int, float] = {}
+        # user_id -> presents opened, and golden presents found, across every shelf. For the leaderboard.
+        self.opened_count: dict[int, int] = {}
+        self.golden_count: dict[int, int] = {}
         self.rng = random.Random()
 
     async def open_present(self, interaction: discord.Interaction, index: int):
@@ -105,6 +108,10 @@ class ChristmasPresents(commands.Cog):
             return await interaction.response.send_message(error, ephemeral=True)
 
         reveal = apply_open(round_, index, interaction.user.id, self.last_open, now, self.rng)
+        user_id = interaction.user.id
+        self.opened_count[user_id] = self.opened_count.get(user_id, 0) + 1
+        if reveal.golden:
+            self.golden_count[user_id] = self.golden_count.get(user_id, 0) + 1
         await interaction.response.edit_message(
             embed=_board_embed(round_),
             attachments=[_board_file(round_)],

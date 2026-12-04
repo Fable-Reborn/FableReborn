@@ -36,6 +36,16 @@ PHASE_COLOUR = {
 }
 
 
+TEAM_EMOJI = {"Snow Elves": "❄️", "Gingerbread Guard": "🍪"}
+MEDALS = ("🥇", "🥈", "🥉")
+TOP_COUNT = 10
+SIDE_COUNT = 3
+
+
+def _place(index: int) -> str:
+    return MEDALS[index] if index < len(MEDALS) else f"**{index + 1}.**"
+
+
 class StrikeButton(discord.ui.Button):
     def __init__(self, disabled: bool = False):
         super().__init__(label="Strike", emoji="⚔️", style=discord.ButtonStyle.danger, disabled=disabled, custom_id="krampus:strike")
@@ -88,6 +98,55 @@ class ChristmasBoss(commands.Cog):
             final_damage=state.final_damage,
         )
         return embed, discord.File(io.BytesIO(png), filename=BOARD_FILENAME)
+
+    def leaderboard_embed(self, viewer_id: int) -> discord.Embed:
+        """Short lines, one player per line, so it reads well on a phone. Tags do not ping inside embeds."""
+        state = self.state
+        finale = state.phase in ("final", "defeated")
+        scores = state.player_final_damage if finale else logic.season_damage(state)
+        ranked = logic.ranking(scores)
+        team_totals = state.final_damage if finale else state.team_damage
+        counts = self._team_counts()
+
+        lines = []
+        totals = {name: team_totals.get(name, 0) for name in TEAM_NAMES}
+        # The crown goes to the team in front. A tie, including 0-0, has no crown.
+        ahead = max(totals, key=totals.get) if len(set(totals.values())) > 1 else None
+        for name in TEAM_NAMES:
+            crown = " 👑" if name == ahead else ""
+            lines.append(
+                f"{TEAM_EMOJI[name]} **{name}**{crown}\n"
+                f"└ {team_totals.get(name, 0):,} dmg · {counts[name]} player{'s' if counts[name] != 1 else ''}"
+            )
+        lines.append("")
+        lines.append("**Top damage in the finale**" if finale else "**Top damage this season**")
+        if not ranked:
+            lines.append("No damage yet. Open a present or a calendar gift to get on the board!")
+        for index, (user_id, score) in enumerate(ranked[:TOP_COUNT]):
+            team = TEAM_EMOJI.get(state.teams.get(user_id), "")
+            lines.append(f"{_place(index)} <@{user_id}> {team} · **{score:,}**")
+        position = next((index for index, (user_id, _score) in enumerate(ranked) if user_id == viewer_id), None)
+        if position is not None and position >= TOP_COUNT:
+            lines.append(f"\nYou: **#{position + 1}** · {ranked[position][1]:,} dmg")
+
+        embed = discord.Embed(title="🏆 Krampus Leaderboard", description="\n".join(lines), colour=PHASE_COLOUR[state.phase])
+        presents = self.bot.get_cog("ChristmasPresents")
+        if presents is not None:
+            for title, counter, unit in (
+                ("🎁 Most presents opened", presents.opened_count, "opened"),
+                ("✨ Golden presents found", presents.golden_count, "found"),
+            ):
+                top = logic.ranking(counter)[:SIDE_COUNT]
+                if top:
+                    value = "\n".join(f"{_place(i)} <@{user_id}> · **{count}** {unit}" for i, (user_id, count) in enumerate(top))
+                    embed.add_field(name=title, value=value, inline=False)
+        footer = "Season damage is capped at 300 per player per day."
+        if finale:
+            footer = "The team with the most finale damage wins first loot."
+        if TEST_MODE:
+            footer += " Test mode: nothing is granted."
+        embed.set_footer(text=footer)
+        return embed
 
     def _grant(self, user_id: int, reward: str) -> None:
         if TEST_MODE:
@@ -163,6 +222,11 @@ class ChristmasBoss(commands.Cog):
         """Show Krampus's health and phase."""
         embed, file = self._embed()
         await ctx.send(embed=embed, file=file)
+
+    @krampus.command(name="top", aliases=["leaderboard", "lb"])
+    async def krampus_top(self, ctx):
+        """The event leaderboard: team totals, top damage dealers, and the present hunters."""
+        await ctx.send(embed=self.leaderboard_embed(ctx.author.id), allowed_mentions=discord.AllowedMentions.none())
 
     @krampus.command(name="assign")
     @is_gm()
