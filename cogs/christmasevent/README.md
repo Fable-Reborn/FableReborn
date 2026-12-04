@@ -59,7 +59,7 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | Command | Who | What it does |
 |---|---|---|
 | `presents`, `presents open`, `presents close` | anyone / GM | Shelf status, put a fresh shelf out, take it down. |
-| `calendar`, `calendarreset` | players / test | Your advent shelf. Reset clears your own claims (test mode). |
+| `calendar` (`cal`, `advent`), `calendarreset` | players / test | Your advent shelf. Reset clears your own claims (test mode). |
 | `calendarday [n]`, `calendargrants` | GM test | Pretend it is day n. Show what would have been granted. |
 | `krampus` | anyone | The tracker: health, phase, and team standings. |
 | `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 present openers and golden finders. Players are tagged but not pinged. |

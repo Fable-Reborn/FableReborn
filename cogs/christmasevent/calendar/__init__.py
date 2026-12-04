@@ -247,7 +247,7 @@ class ChristmasCalendar(commands.Cog):
 
     # ---- commands ---------------------------------------------------------
 
-    @commands.hybrid_command(name="calendar", description="Open your advent calendar")
+    @commands.hybrid_command(name="calendar", aliases=["cal", "advent"], description="Open your advent calendar")
     async def calendar(self, ctx):
         """Open your advent calendar. Each present is the same for everyone."""
         if not can_play(ctx.channel.id, ctx.author):
