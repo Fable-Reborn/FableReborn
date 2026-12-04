@@ -16,7 +16,7 @@ from utils.checks import is_gm
 from .. import common
 from ..common import can_play, denied_text
 from .art import render_shop
-from .logic import CATALOGUE, MAX_QUANTITY, TEST_WALLET, Item, ShopError, TestWallet, find, quote
+from .logic import CATALOGUE, TEST_WALLET, THEME_ITEMS, Item, ShopError, TestWallet, find, quote, theme_item
 
 log = logging.getLogger(__name__)
 
@@ -117,17 +117,24 @@ class ChristmasShop(commands.Cog):
 
     def _receipt(self, item: Item, quantity: int, cost: int, balance: int) -> str:
         what = f"**{item.name}**" + (f" x{quantity}" if quantity > 1 else "")
+        if common.TEST_MODE:
+            lines = [
+                f"🧪 You test-bought {what} for **{cost:,}** snowflakes. Your test wallet has **{balance:,}** left.",
+                "Nothing was given to you and no real snowflakes were spent.",
+            ]
+            if item.kind == "theme":
+                lines.append(f"See it on your own card with `$cs preview {item.number}`.")
+            return "\n".join(lines)
         lines = [f"You bought {what} for **{cost:,}** snowflakes. You have **{balance:,}** left."]
         if item.kind == "theme":
             lines.append(f"Preview it with `$prpg preview {item.target}` and equip it with `$prpg theme {item.target}`.")
-        if common.TEST_MODE:
-            lines.append("🧪 Test mode: this came from your test wallet. Nothing was really bought.")
         return "\n".join(lines)
 
     async def _shop_message(self, user: discord.abc.User):
         balance, owned, has_character = await self._state(user.id)
         description = (
             "Pick something from the menu, or type `$cs buy <number> [amount]`.\n"
+            "Try a theme on your own card first with `$cs preview <number>`.\n"
             "Snowflakes come from the advent calendar and the present shelf. Themes are yours to keep."
         )
         if not has_character:
@@ -181,6 +188,28 @@ class ChristmasShop(commands.Cog):
         except ShopError as error:
             return await ctx.send(str(error))
         await ctx.send(self._receipt(chosen, quantity, cost, balance))
+
+    @shop.command(name="preview", aliases=["tryon"])
+    @commands.cooldown(1, 5, commands.BucketType.user)
+    async def shop_preview(self, ctx, *, choice: str):
+        """Try a Christmas theme on your own card. Nothing is bought, granted or equipped."""
+        if not can_play(ctx.channel.id, ctx.author):
+            return await ctx.send(denied_text())
+        item = theme_item(choice)
+        if item is None:
+            numbers = ", ".join(f"{item.number} ({item.name})" for item in THEME_ITEMS)
+            return await ctx.send(f"Pick a theme to try on: {numbers}.")
+        profile = self.bot.get_cog("Profile")
+        if profile is None:
+            return await ctx.send("Profile cards are unavailable right now. Try again in a moment.")
+        # The Profile cog's event preview path: renders the card with this theme and saves nothing.
+        await profile._send_profile_rpg(
+            ctx,
+            None,
+            theme_key=item.target,
+            gm_preview=True,
+            preview_caption=f"Try-on: **{item.name}** on your card. Not bought, granted or equipped.",
+        )
 
     @shop.command(name="reset")
     async def shop_reset(self, ctx):

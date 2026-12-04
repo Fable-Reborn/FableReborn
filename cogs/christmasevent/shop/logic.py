@@ -53,6 +53,15 @@ def find(number: int) -> Item:
     return item
 
 
+def theme_item(choice: str):
+    """A theme from the shop by number, key or name ("10", "krampusnacht", "Northstar Reindeer"), or None."""
+    text = str(choice).strip().lower()
+    for item in THEME_ITEMS:
+        if text in (str(item.number), item.target, item.name.lower()):
+            return item
+    return None
+
+
 def quote(item: Item, quantity: int, balance: int, owned_themes: set) -> int:
     """Checks a purchase and returns its total cost. Raises ShopError with a message for the player."""
     if quantity < 1:

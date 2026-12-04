@@ -69,6 +69,7 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `krampus nextday`, `krampus reset` | GM test | Move the test clock on a day, or start Krampus over. |
 | `krampus weaken` | GM test | Drop Krampus to his weak point, so the finale can be tested without 45,000 damage. |
 | `cs`, `cs buy <number> [amount]` | players | The Christmas shop, and buying by number. The shop also has a buy menu. |
+| `cs preview <number>` | players | Try a Christmas theme on your own card. Nothing is bought, granted or equipped. |
 | `cs reset`, `cs log` | test / GM test | Refill your test wallet. Show recent test purchases. |
 
 The cog loads at boot from `EXTRA_COGS` in `utils/boot_cogs.py`, or right away with `$load christmasevent`. If the old Wintersday cog is loaded, this cog takes over its `calendar` command; Wintersday's other commands keep working.

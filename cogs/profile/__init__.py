@@ -5291,7 +5291,8 @@ class Profile(commands.Cog):
     async def _send_profile_rpg(self, ctx, target=None, *, theme_key=None, gm_preview=False, preview_caption=None):
         # Shared boundary for both the preview command and wardrobe callbacks.
         # Check the requesting player's ownership before loading or rendering art.
-        # gm_preview is only passed by the GM-gated gmeventtheme preview command.
+        # gm_preview skips the ownership check and saves nothing. It is passed by the GM-gated
+        # gmeventtheme preview command and by the Christmas shop's try-on ($cs preview).
         if theme_key is not None and gm_preview:
             target = None
         elif theme_key is not None:
