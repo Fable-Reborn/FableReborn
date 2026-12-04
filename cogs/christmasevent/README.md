@@ -2,7 +2,7 @@
 
 One loadable cog with three parts that share a holiday shelf:
 
-- **Present shelf** (`presents/`): 25 presents on the shelf, one open per player per hour, with rare golden reveals.
+- **Present shelf** (`presents/`): 25 presents on the shelf, one open per player per hour, with rare golden reveals. A GM puts the first shelf out; after that a fresh shelf goes out by itself whenever the last present is opened.
 - **Advent calendar** (`calendar/`): the same 25 days for everyone, unlocking at 00:00 UTC. Day 25 and some other days are a pick between two gifts.
 
 ## Advent calendar rules
@@ -48,9 +48,38 @@ Everyone else sees a message saying the event is limited to testers. GM commands
 - Opening a present deals **25** damage. Claiming a calendar day deals **40** damage.
 - A player joins the smaller team the first time they act, including their first finale strike. For the top active players, run `krampus assign` so they are split on purpose. Assigning only moves the players you list.
 - Each player's damage is capped at 300 per UTC day. Extra damage is not counted.
-- Season damage wears Krampus down to the weak point (15,000) and no further, so the finale always has health to fight. Damage past that point still counts for the team.
-- **Krampus shards** come from golden presents. Each one adds 10% to that player's finale strikes, up to 50%.
-- In the finale, players press **Strike** (100 to 300 damage, 30 second cooldown). The team with the most finale damage wins. A tie goes to the team with more season damage.
+- **Krampus scales to the players.** A *regular* is a player who has hit him on 3 different days. A player counts as a third of a regular for each day they play, until they are a full one. So someone who visits once adds only a third, and his health grows smoothly from day one. Each regular adds 2,000 to the season health and 4,000 to the finale health. The minimums are 15,000 and 10,000. His bar is the finale health, with the season health on top of it. Early in December the bar grows as players join ("growing stronger"). Then it falls.
+- Season damage wears him down to the weak point and no further, so the finale always has health to fight. Damage past that point still counts for the team. Once he is weakened he stays weakened, even if new players join.
+- **Krampus shards** come from golden presents (10% of presents, half of them shards). Each one adds 20% to that player's finale strikes, up to 60%.
+- In the finale, players press **Strike** (100 to 300 damage, 30 second cooldown). The finale lasts **30 minutes**. If time runs out first, Krampus **escapes**. Either way, the team with the most finale damage wins. A tie goes to the team with more season damage.
+- When the finale ends:
+  - Every player who struck gets 500 snowflakes, plus 500 more if Krampus was defeated rather than escaping.
+  - Members of the winning team who struck or were regulars get 1,000 snowflakes.
+  - The whole winning team gets the Krampus pet.
+  - Players active on 15 or more days get the devoted crate.
+- All of these numbers are at the top of `boss/logic.py`.
+
+### Expected pace
+
+A simulated season (Dec 5–25) with a realistic mix of players: 30% drop-ins, 35% casual, 25% regular and 10% grinders. It uses the real rules.
+
+| Players | Weak point reached | Finale |
+|---|---|---|
+| 30 | Dec 21–22 | Defeated in 12–18 min (escaped once in 5 runs) |
+| 120 | Dec 21–22 | Defeated in 15–18 min |
+| 500 | Dec 22 | Defeated in 16–20 min |
+
+Krampus reaches his weak point on about the same day at any size, so the finale can be planned for around Dec 23. If fewer people turn up for the finale, he escapes.
+
+Snowflakes per player over the season (120 players):
+
+| Player | Event (calendar, presents, finale) | Adventures (Wintersday flag on) | Total |
+|---|---|---|---|
+| Casual | ~3,900 | ~3,000 | ~6,800 |
+| Regular | ~7,000 | ~10,000 | ~17,000 |
+| Grinder (time booster) | ~15,300 | ~33,800 | ~49,000 |
+
+All three themes together cost 9,000.
 
 Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_action(user_id, amount)`.
 
@@ -58,17 +87,17 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 
 | Command | Who | What it does |
 |---|---|---|
-| `presents`, `presents open`, `presents close` | anyone / GM | Shelf status, put a fresh shelf out, take it down. |
+| `presents`, `presents open`, `presents close` | anyone / GM | Shelf status. Put the first shelf out (it restocks itself after that). Take it down and stop restocking. |
 | `calendar` (`cal`, `advent`), `calendarreset` | players / test | Your advent shelf. Reset clears your own claims (test mode). |
 | `calendarday [n]`, `calendargrants` | GM test | Pretend it is day n. Show what would have been granted. |
 | `krampus` | anyone | The tracker: health, phase, and team standings. |
 | `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 present openers and golden finders. Players are tagged but not pinged. |
 | `krampus assign @a @b ...` | GM | Snake-draft the listed players into two teams. Most active first. |
 | `krampus damage <amount> @player` | GM | Add damage, subject to the daily cap. |
-| `krampus finale` | GM | Start the final fight once Krampus is vulnerable. |
-| `krampus rewards` | GM | Show who would win and receive what. |
+| `krampus finale` | GM | Start the 30-minute final fight once Krampus is vulnerable. It ends by itself when time runs out. |
+| `krampus rewards` | GM | Show who would win and receive what, including finale snowflakes, devoted players and how many regulars Krampus is scaled to. |
 | `krampus nextday`, `krampus reset` | GM test | Move the test clock on a day, or start Krampus over. |
-| `krampus weaken` | GM test | Drop Krampus to his weak point, so the finale can be tested without 45,000 damage. |
+| `krampus weaken` | GM test | Drop Krampus to his weak point, so the finale can be tested without a season of damage. |
 | `cs`, `cs buy <number> [amount]` | players | The Christmas shop, and buying by number. The shop also has a buy menu. |
 | `cs preview <number>` | players | Try a Christmas theme on your own card. Nothing is bought, granted or equipped. |
 | `cs reset`, `cs log` | test / GM test | Refill your test wallet. Show recent test purchases. |
@@ -96,4 +125,5 @@ Test mode is on. Nothing is granted. Each reward is logged, and `calendargrants`
 - Set `TEST_MODE = False` in `common.py`, then wire the grants in `presents`, `calendar`, and `boss`.
 - State is in memory, so a restart clears the shelf, the calendar claims, and Krampus. Those need tables before launch.
 - In `config.toml`, load `cogs.christmasevent`. Do not load `cogs.wintersday` at the same time, because its `calendar` command clashes with this one.
-- The finale numbers (health, strike damage, cooldown) are first guesses. Check them against real player counts.
+- Turn on the Wintersday flag (`$gmevent christmas on`) so adventures pay snowflakes too.
+- A restart during the finale loses its 30-minute timer along with the rest of the in-memory state.

@@ -135,7 +135,8 @@ class ChristmasShop(commands.Cog):
         description = (
             "Pick something from the menu, or type `$cs buy <number> [amount]`.\n"
             "Try a theme on your own card first with `$cs preview <number>`.\n"
-            "Snowflakes come from the advent calendar and the present shelf. Themes are yours to keep."
+            "Snowflakes come from adventures, the advent calendar, the present shelf and the Krampus finale. "
+            "Themes are yours to keep."
         )
         if not has_character:
             description += "\n\nYou need a character before you can shop."

@@ -12,7 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 from ..fonts import font
-from .logic import MAX_HP, TEAM_NAMES, VULNERABLE_HP
+from .logic import ENDED, MAX_HP, TEAM_NAMES, VULNERABLE_HP
 
 ASSETS = Path(__file__).resolve().parents[3] / "assets" / "christmas"
 
@@ -39,12 +39,14 @@ STRIPES = {
     "ticking": ((200, 30, 46), (246, 240, 234)),
     "vulnerable": ((240, 180, 50), (255, 236, 170)),
     "final": ((240, 180, 50), (255, 236, 170)),
+    "escaped": ((240, 180, 50), (255, 236, 170)),
 }
 SUBTITLE = {
     "ticking": "GROWING STRONGER",
     "vulnerable": "WEAKENED · AWAITING THE FINALE",
     "final": "THE FINALE IS LIVE",
     "defeated": "DEFEATED",
+    "escaped": "HE GOT AWAY · TIME RAN OUT",
 }
 
 _cache: dict = {}
@@ -110,7 +112,7 @@ def _embers(image: Image.Image, seed: int) -> None:
 
 
 def _krampus(image: Image.Image, phase: str) -> None:
-    weakened = phase in ("vulnerable", "final")
+    weakened = phase in ("vulnerable", "final", "escaped")
     aura = (255, 120, 40) if weakened else (150, 20, 30)
     image.alpha_composite(_glow(image.size, (40, 70, 330, 400), aura, 46))
     sprite = _load("krampus/krampus_vulnerable.png" if weakened else "krampus/krampus_normal.png", (360, 360))
@@ -127,6 +129,8 @@ def _krampus(image: Image.Image, phase: str) -> None:
         _embers(image, seed=25)
     if phase == "defeated":
         _stamp(image, "DEFEATED", (190, 250))
+    elif phase == "escaped":
+        _stamp(image, "ESCAPED", (190, 250))
 
 
 def _krampus_stand_in(draw: ImageDraw.ImageDraw, cx: int, cy: int, weakened: bool) -> None:
@@ -202,7 +206,8 @@ def _snowflake(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: 
             draw.line((bx, by, bx + 0.35 * r * math.cos(branch), by + 0.35 * r * math.sin(branch)), fill=fill, width=max(1, width - 1))
 
 
-def _health_bar(image: Image.Image, hp: int, phase: str) -> None:
+def _health_bar(image: Image.Image, hp: int, phase: str, max_hp: int = MAX_HP, weak_hp: int = VULNERABLE_HP) -> None:
+    max_hp = max(1, max_hp)
     draw = ImageDraw.Draw(image)
     inner = (BAR_LEFT + FRAME, BAR_TOP + FRAME, BAR_RIGHT - FRAME, BAR_BOTTOM - FRAME)
     inner_w, inner_h = inner[2] - inner[0], inner[3] - inner[1]
@@ -212,7 +217,7 @@ def _health_bar(image: Image.Image, hp: int, phase: str) -> None:
     draw.rounded_rectangle((BAR_LEFT, BAR_TOP, BAR_RIGHT, BAR_BOTTOM), radius=BAR_RADIUS, fill=(36, 12, 20), outline=FROST, width=FRAME)
 
     # Striped fill, clipped to a rounded shape.
-    fill_w = int(inner_w * max(0.0, min(1.0, hp / MAX_HP)))
+    fill_w = int(inner_w * max(0.0, min(1.0, hp / max_hp)))
     if fill_w > 0 and phase in STRIPES:
         stripes = _stripes(inner_w, inner_h, STRIPES[phase])
         # Rounded like the well, then cut off where the health ends.
@@ -243,7 +248,7 @@ def _health_bar(image: Image.Image, hp: int, phase: str) -> None:
         x += rng.randint(18, 34)
 
     # Weak point marker.
-    weak_x = BAR_LEFT + FRAME + int(inner_w * VULNERABLE_HP / MAX_HP)
+    weak_x = BAR_LEFT + FRAME + int(inner_w * min(1.0, weak_hp / max_hp))
     draw.line((weak_x, BAR_TOP - 2, weak_x, BAR_BOTTOM + 2), fill=GOLD, width=3)
     draw.polygon([(weak_x, BAR_TOP - 6), (weak_x - 7, BAR_TOP - 14), (weak_x, BAR_TOP - 22), (weak_x + 7, BAR_TOP - 14)], fill=GOLD, outline=(110, 70, 10))
     draw.text((weak_x + 12, BAR_TOP - 15), "WEAK POINT", font=font("bold", 12), fill=GOLD, anchor="lm", stroke_width=2, stroke_fill=SHADOW)
@@ -251,7 +256,7 @@ def _health_bar(image: Image.Image, hp: int, phase: str) -> None:
     # Numbers on the bar.
     draw.text(
         ((BAR_LEFT + BAR_RIGHT) // 2, (BAR_TOP + BAR_BOTTOM) // 2),
-        f"{hp:,} / {MAX_HP:,}",
+        f"{hp:,} / {max_hp:,}",
         font=font("bold", 22),
         fill=(255, 255, 255),
         anchor="mm",
@@ -278,9 +283,9 @@ def _winner(teams_damage: dict, final_damage: dict) -> str | None:
 
 
 def _plaques(image: Image.Image, phase: str, teams_damage: dict, team_counts: dict, final_damage: dict) -> None:
-    finale = phase in ("final", "defeated")
+    finale = phase in ("final",) + ENDED
     scores = {name: (final_damage if finale else teams_damage).get(name, 0) for name in TEAM_NAMES}
-    winner = _winner(teams_damage, final_damage) if phase == "defeated" else None
+    winner = _winner(teams_damage, final_damage) if phase in ENDED else None
     label = "finale damage" if finale else "damage"
 
     layer = Image.new("RGBA", image.size, (0, 0, 0, 0))
@@ -346,12 +351,14 @@ def render_boss(
     *,
     team_counts: dict | None = None,
     final_damage: dict | None = None,
+    max_hp: int = MAX_HP,
+    weak_hp: int = VULNERABLE_HP,
 ) -> bytes:
     """Renders the tracker. `header` is kept for older callers; the ribbon always reads KRAMPUS."""
     image = _backdrop()
     _krampus(image, phase)
     _ribbon(image, phase)
-    _health_bar(image, hp, phase)
+    _health_bar(image, hp, phase, max_hp, weak_hp)
     _plaques(image, phase, teams_damage or {}, team_counts or {}, final_damage or {})
     out = BytesIO()
     image.convert("RGB").save(out, format="PNG")

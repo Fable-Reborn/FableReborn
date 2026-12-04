@@ -3,6 +3,7 @@
 Part of the christmasevent cog. Test mode grants nothing and logs what would be granted.
 """
 
+import asyncio
 import io
 import logging
 import random
@@ -23,16 +24,24 @@ log = logging.getLogger(__name__)
 
 BOARD_FILENAME = "krampus.png"
 PHASE_TEXT = {
-    "ticking": "Krampus is growing stronger. Open presents and calendar gifts to wear him down.",
+    "ticking": (
+        "Krampus is growing stronger. Open presents and calendar gifts to wear him down. "
+        "He grows tougher as more players keep coming back."
+    ),
     "vulnerable": "He is weakened. The finale starts when a GM calls it. Damage now still counts for your team.",
-    "final": "The finale is live. Press **Strike** to hit him. Krampus shards from golden presents make your strikes harder.",
+    "final": (
+        f"The finale is live for {logic.FINALE_MINUTES} minutes. Press **Strike** to hit him. "
+        "Krampus shards from golden presents make your strikes harder."
+    ),
     "defeated": "Krampus is defeated. Loot goes to the winning team first.",
+    "escaped": "Time ran out and Krampus got away. The team that hit him hardest still wins.",
 }
 PHASE_COLOUR = {
     "ticking": 0x7A1F24,
     "vulnerable": 0xF6C446,
     "final": 0xE4572E,
     "defeated": 0x3FA35B,
+    "escaped": 0x5B6B8C,
 }
 
 
@@ -70,6 +79,11 @@ class ChristmasBoss(commands.Cog):
         self.rng = random.Random()
         self.sim_day_offset = 0  # test mode: `krampus nextday` moves the clock forward one day
         self.grant_log: list = []
+        self.finale_timer: asyncio.Task | None = None
+
+    def cog_unload(self):
+        if self.finale_timer is not None:
+            self.finale_timer.cancel()
 
     # ---- helpers ----------------------------------------------------------
 
@@ -87,6 +101,15 @@ class ChristmasBoss(commands.Cog):
             description=PHASE_TEXT[state.phase],
             colour=PHASE_COLOUR[state.phase],
         )
+        if state.phase == "final":
+            embed.add_field(name="Time left", value=f"Ends <t:{int(state.finale_ends)}:R>", inline=False)
+        elif state.phase in ("ticking", "vulnerable"):
+            regulars = logic.regulars(state)
+            embed.add_field(
+                name="Scaled to",
+                value=f"{regulars} regular{'s' if regulars != 1 else ''} (players who hit him on {logic.REGULAR_DAYS}+ days)",
+                inline=False,
+            )
         if TEST_MODE:
             embed.set_footer(text="Test mode: nothing is granted.")
         embed.set_image(url=f"attachment://{BOARD_FILENAME}")
@@ -96,13 +119,15 @@ class ChristmasBoss(commands.Cog):
             state.team_damage,
             team_counts=self._team_counts(),
             final_damage=state.final_damage,
+            max_hp=state.max_hp,
+            weak_hp=state.weak_hp,
         )
         return embed, discord.File(io.BytesIO(png), filename=BOARD_FILENAME)
 
     def leaderboard_embed(self, viewer_id: int) -> discord.Embed:
         """Short lines, one player per line, so it reads well on a phone. Tags do not ping inside embeds."""
         state = self.state
-        finale = state.phase in ("final", "defeated")
+        finale = state.phase in ("final",) + logic.ENDED
         scores = state.player_final_damage if finale else logic.season_damage(state)
         ranked = logic.ranking(scores)
         team_totals = state.final_damage if finale else state.team_damage
@@ -140,7 +165,7 @@ class ChristmasBoss(commands.Cog):
                 if top:
                     value = "\n".join(f"{_place(i)} <@{user_id}> · **{count}** {unit}" for i, (user_id, count) in enumerate(top))
                     embed.add_field(name=title, value=value, inline=False)
-        footer = "Season damage is capped at 300 per player per day."
+        footer = f"Season damage is capped at {logic.DAILY_CAP} per player per day."
         if finale:
             footer = "The team with the most finale damage wins first loot."
         if TEST_MODE:
@@ -161,7 +186,36 @@ class ChristmasBoss(commands.Cog):
             self._grant(user_id, "Krampus pet")
         for user_id in rewards["devoted"]:
             self._grant(user_id, "Devoted helper crate")
+        for user_id, amount in rewards["snowflakes"].items():
+            self._grant(user_id, f"{amount} snowflakes")
         return rewards
+
+    def _ending_text(self, rewards: dict, opener: str) -> str:
+        winner = rewards["winner"] or "No team (tie)"
+        return (
+            f"{opener} **{winner}** takes first loot. "
+            f"{len(rewards['pet'])} players get the Krampus pet. "
+            f"{len(rewards['strikers'])} strikers get snowflakes. "
+            f"{len(rewards['devoted'])} devoted players get a bonus crate."
+        )
+
+    async def _finale_countdown(self, channel: discord.abc.Messageable) -> None:
+        """Ends the finale when time runs out, if nobody felled him first."""
+        try:
+            await asyncio.sleep(max(0.0, self.state.finale_ends - time.time()))
+        except asyncio.CancelledError:
+            return
+        if self.state.phase != "final":
+            return
+        logic.end_finale(self.state)
+        rewards = self._grant_rewards()
+        embed, file = self._embed()
+        await channel.send(
+            self._ending_text(rewards, "⏰ **Time is up and Krampus got away!**"),
+            embed=embed,
+            file=file,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     # ---- hooks for the rest of the event -----------------------------------
 
@@ -193,15 +247,13 @@ class ChristmasBoss(commands.Cog):
             return await interaction.response.send_message(str(error), ephemeral=True)
 
         if self.state.phase == "defeated":
+            if self.finale_timer is not None:
+                self.finale_timer.cancel()
             rewards = self._grant_rewards()
-            winner = rewards["winner"] or "No team (tie)"
             embed, file = self._embed()
             await interaction.response.edit_message(embed=embed, attachments=[file], view=BossView("defeated"))
             await interaction.channel.send(
-                f"🎉 **Krampus is defeated!** {interaction.user.mention} landed the final blow. "
-                f"**{winner}** takes first loot. "
-                f"{len(rewards['pet'])} players get the Krampus pet. "
-                f"{len(rewards['devoted'])} devoted players get a bonus crate.",
+                self._ending_text(rewards, f"🎉 **Krampus is defeated!** {interaction.user.mention} landed the final blow."),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
             return
@@ -265,11 +317,12 @@ class ChristmasBoss(commands.Cog):
         if ctx.channel.id != PLAY_CHANNEL_ID:
             return await ctx.send(f"Start the finale in <#{PLAY_CHANNEL_ID}>, where players can strike.")
         try:
-            logic.start_finale(self.state)
+            logic.start_finale(self.state, time.time())
         except BossError as error:
             return await ctx.send(str(error))
         embed, file = self._embed()
         await ctx.send(embed=embed, file=file, view=BossView("final"))
+        self.finale_timer = asyncio.create_task(self._finale_countdown(ctx.channel))
 
     @krampus.command(name="rewards")
     @is_gm()
@@ -277,8 +330,12 @@ class ChristmasBoss(commands.Cog):
         """[GM] Show who would get what right now."""
         rewards = logic.rewards_for(self.state)
         winner = rewards["winner"] or "No winner yet"
+        flakes = sum(rewards["snowflakes"].values())
         await ctx.send(
-            f"Winner: {winner}\nPet: {len(rewards['pet'])} players\nDevoted: {len(rewards['devoted'])} players",
+            f"Winner: {winner}\nPet: {len(rewards['pet'])} players\n"
+            f"Finale snowflakes: {flakes:,} across {len(rewards['snowflakes'])} players\n"
+            f"Devoted ({logic.DEVOTED_DAYS}+ active days): {len(rewards['devoted'])} players\n"
+            f"Regulars scaling Krampus: {logic.regulars(self.state)}",
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -299,9 +356,8 @@ class ChristmasBoss(commands.Cog):
             return await ctx.send("Only available in test mode.")
         if self.state.phase != "ticking":
             return await ctx.send("Krampus is already past the season phase.")
-        self.state.hp = logic.VULNERABLE_HP
-        self.state.phase = "vulnerable"
-        await ctx.send(f"Krampus is worn down to {logic.VULNERABLE_HP:,} HP and vulnerable. Run `krampus finale` to start the fight.")
+        logic.weaken(self.state)
+        await ctx.send(f"Krampus is worn down to {self.state.hp:,} HP and vulnerable. Run `krampus finale` to start the fight.")
 
     @krampus.command(name="reset")
     @is_gm()
@@ -309,6 +365,8 @@ class ChristmasBoss(commands.Cog):
         """[GM test] Start Krampus over. Clears all damage, teams, shards, and the test grant log."""
         if not TEST_MODE:
             return await ctx.send("Only available in test mode.")
+        if self.finale_timer is not None:
+            self.finale_timer.cancel()
         self.state = BossState()
         self.sim_day_offset = 0
         self.grant_log.clear()

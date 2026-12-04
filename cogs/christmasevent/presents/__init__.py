@@ -42,7 +42,7 @@ def _cells(round_: PresentRound) -> list:
 
 def _board_embed(round_: PresentRound) -> discord.Embed:
     if round_.is_full():
-        description = "Every present is off the shelf. A GM can start a new one with `presents open`."
+        description = "Every present is off the shelf. A fresh shelf is going out below."
     else:
         description = (
             "Pick a numbered present. Each player can open one every hour.\n"
@@ -142,6 +142,17 @@ class ChristmasPresents(commands.Cog):
             files.append(discord.File(icon[0], filename=icon[1]))
         await interaction.followup.send(embed=embed, files=files, ephemeral=True)
 
+        # An empty shelf is restocked straight away, so play never waits on a GM.
+        if round_.is_full() and self.rounds.get(interaction.guild_id) is round_:
+            fresh = PresentRound()
+            self.rounds[interaction.guild_id] = fresh
+            await interaction.channel.send(
+                "🎄 A fresh shelf of presents is out!",
+                embed=_board_embed(fresh),
+                file=_board_file(fresh),
+                view=PresentGridView(fresh),
+            )
+
     @commands.group(name="presents", invoke_without_command=True)
     @commands.guild_only()
     async def presents(self, ctx):
@@ -154,7 +165,7 @@ class ChristmasPresents(commands.Cog):
     @presents.command(name="open")
     @is_gm()
     async def presents_open(self, ctx):
-        """[GM] Put a fresh shelf of 25 presents out in the event channel."""
+        """[GM] Put the first shelf of 25 presents out in the event channel. It restocks itself after that."""
         if ctx.channel.id != PLAY_CHANNEL_ID:
             return await ctx.send(f"Put the shelf out in <#{PLAY_CHANNEL_ID}>, where players can open presents.")
         existing = self.rounds.get(ctx.guild.id)
@@ -167,7 +178,7 @@ class ChristmasPresents(commands.Cog):
     @presents.command(name="close")
     @is_gm()
     async def presents_close(self, ctx):
-        """[GM] Take the shelf down. Buttons on old boards stop working."""
+        """[GM] Take the shelf down and stop restocking. Buttons on old boards stop working."""
         if self.rounds.pop(ctx.guild.id, None) is None:
             return await ctx.send("No present shelf is out right now.")
         await ctx.send("The present shelf is closed.")

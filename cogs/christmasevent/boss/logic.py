@@ -1,22 +1,45 @@
-"""Krampus boss rules. No Discord imports, so it can be tested on its own."""
+"""Krampus boss rules. No Discord imports, so it can be tested on its own.
+
+Krampus scales to the players who keep showing up. A "regular" is a player who has hit him on
+REGULAR_DAYS different days. Each regular adds to the health the season has to wear down
+(SEASON_HP_PER_REGULAR) and to the finale's health (FINALE_HP_PER_REGULAR). A player counts a
+third of a regular per day played until they are a full one, so a one-day visitor adds only a
+third, and he grows smoothly from day one instead of jumping later.
+
+His health bar is the finale health (the part under the weak point) plus the season health on top.
+"""
 
 from dataclasses import dataclass, field
 
 TEAM_NAMES = ("Snow Elves", "Gingerbread Guard")
-MAX_HP = 60000
-# Below this, Krampus is vulnerable. The final fight starts from here.
-VULNERABLE_HP = 15000
+# Days with at least one hit before a player counts toward Krampus's health.
+REGULAR_DAYS = 3
+SEASON_HP_PER_REGULAR = 2000
+MIN_SEASON_HP = 15000
+FINALE_HP_PER_REGULAR = 4000
+MIN_FINALE_HP = 10000
 # Most damage one player can add to the boss in one UTC day. Extra damage is not counted.
 DAILY_CAP = 300
-# Capped days in a season that earn the devoted reward.
-DEVOTED_DAYS = 7
+# Days with at least one hit that earn the devoted reward (the season runs 21 days).
+DEVOTED_DAYS = 15
 STRIKE_DAMAGE = (100, 300)
 STRIKE_COOLDOWN_SECONDS = 30
+# The finale ends when Krampus falls or this runs out, whichever comes first.
+FINALE_MINUTES = 30
 # Krampus shards from golden presents add this much to a player's finale strikes, up to the cap.
-SHARD_BONUS = 0.10
-SHARD_BONUS_CAP = 0.50
+SHARD_BONUS = 0.20
+SHARD_BONUS_CAP = 0.60
+# Snowflakes paid when the finale ends.
+FINALE_SNOWFLAKES = 500  # every player who struck
+WINNER_SNOWFLAKES = 1000  # every member of the winning team
+SLAYER_SNOWFLAKES = 500  # every player who struck, if Krampus fell before time ran out
 
-PHASES = ("ticking", "vulnerable", "final", "defeated")
+PHASES = ("ticking", "vulnerable", "final", "defeated", "escaped")
+ENDED = ("defeated", "escaped")
+
+# Kept for older imports: the starting bar before anyone has played.
+MAX_HP = MIN_FINALE_HP + MIN_SEASON_HP
+VULNERABLE_HP = MIN_FINALE_HP
 
 
 class BossError(Exception):
@@ -26,6 +49,8 @@ class BossError(Exception):
 @dataclass
 class BossState:
     hp: int = MAX_HP
+    max_hp: int = MAX_HP
+    weak_hp: int = VULNERABLE_HP  # health left when the season is done; the finale fights this
     phase: str = "ticking"
     teams: dict = field(default_factory=dict)  # user_id -> team name
     team_damage: dict = field(default_factory=dict)  # team name -> total counted damage
@@ -35,6 +60,12 @@ class BossState:
     player_final_damage: dict = field(default_factory=dict)  # user_id -> their damage in the finale
     last_strike: dict = field(default_factory=dict)  # user_id -> timestamp
     shards: dict = field(default_factory=dict)  # user_id -> Krampus shards found in presents
+    finale_ends: float = 0.0  # timestamp the finale runs out
+    days_active: dict = field(default_factory=dict)  # user_id -> days with at least one hit
+    regular_count: int = 0  # players with REGULAR_DAYS or more active days
+    # Sum over players of min(active days, REGULAR_DAYS). Divided by REGULAR_DAYS it is how many
+    # regulars Krampus is scaled to: a new player counts a third, then two thirds, then fully.
+    regular_units: int = 0
 
 
 def snake_draft(members: list, team_names=TEAM_NAMES) -> dict:
@@ -68,10 +99,42 @@ def ensure_team(state: BossState, user_id: int) -> str:
     return team
 
 
+def active_days(state: BossState) -> dict:
+    """user_id -> number of days they hit Krampus."""
+    return state.days_active
+
+
+def regulars(state: BossState) -> int:
+    return state.regular_count
+
+
+def season_pool(state: BossState) -> int:
+    return max(MIN_SEASON_HP, SEASON_HP_PER_REGULAR * state.regular_units // REGULAR_DAYS)
+
+
+def finale_pool(state: BossState) -> int:
+    return max(MIN_FINALE_HP, FINALE_HP_PER_REGULAR * state.regular_units // REGULAR_DAYS)
+
+
+def refresh(state: BossState) -> None:
+    """Rescales health to the current regulars. Only during the season; the finale locks it."""
+    if state.phase not in ("ticking", "vulnerable"):
+        return
+    weak = finale_pool(state)
+    pool = season_pool(state)
+    dealt = sum(state.team_damage.values())  # two teams, so this is cheap
+    state.weak_hp = weak
+    state.max_hp = weak + pool
+    if state.phase == "ticking" and dealt >= pool:
+        state.phase = "vulnerable"
+    # Once weakened he stays weakened, even if new regulars would have grown the season health.
+    state.hp = weak if state.phase == "vulnerable" else weak + pool - dealt
+
+
 def apply_damage(state: BossState, user_id: int, amount: int, day: int) -> int:
     """Adds player damage for a day, up to the daily cap. Returns how much was counted."""
-    if state.phase == "defeated":
-        raise BossError("Krampus is already defeated.")
+    if state.phase in ENDED:
+        raise BossError("Krampus is already gone.")
     if user_id not in state.teams:
         raise BossError("That player is not on a team yet. Run `krampus assign` first.")
     if amount < 1:
@@ -81,15 +144,27 @@ def apply_damage(state: BossState, user_id: int, amount: int, day: int) -> int:
     if counted == 0:
         raise BossError("That player has already hit the daily cap today.")
     state.day_damage[(user_id, day)] = used + counted
+    if used == 0:
+        state.days_active[user_id] = state.days_active.get(user_id, 0) + 1
+        if state.days_active[user_id] <= REGULAR_DAYS:
+            state.regular_units += 1
+        if state.days_active[user_id] == REGULAR_DAYS:
+            state.regular_count += 1
     if used + counted >= DAILY_CAP:
         state.capped_days[user_id] = state.capped_days.get(user_id, 0) + 1
     team = state.teams[user_id]
     state.team_damage[team] = state.team_damage.get(team, 0) + counted
-    # Season damage wears him down to the vulnerable line and no further, so the finale
-    # always starts with health left. Damage past the line still counts for the team.
-    state.hp = max(VULNERABLE_HP, state.hp - counted)
-    _update_phase(state)
+    # Season damage wears him down to the weak point and no further, so the finale always starts
+    # with health left. Damage past that point still counts for the team.
+    refresh(state)
     return counted
+
+
+def weaken(state: BossState) -> None:
+    """Test helper: skip the season and leave him at the weak point."""
+    refresh(state)
+    state.phase = "vulnerable"
+    refresh(state)
 
 
 def add_shard(state: BossState, user_id: int) -> int:
@@ -101,22 +176,32 @@ def shard_bonus(state: BossState, user_id: int) -> float:
     return min(SHARD_BONUS * state.shards.get(user_id, 0), SHARD_BONUS_CAP)
 
 
-def _update_phase(state: BossState) -> None:
-    if state.phase == "ticking" and state.hp <= VULNERABLE_HP:
-        state.phase = "vulnerable"
-
-
-def start_finale(state: BossState) -> None:
-    if state.phase not in ("vulnerable", "final"):
+def start_finale(state: BossState, now: float) -> None:
+    if state.phase != "vulnerable":
         raise BossError("Krampus is not vulnerable yet, so the finale cannot start.")
+    refresh(state)
     state.phase = "final"
+    state.hp = state.weak_hp
+    state.finale_ends = now + FINALE_MINUTES * 60
+
+
+def time_up(state: BossState, now: float) -> bool:
+    return state.phase == "final" and now >= state.finale_ends
+
+
+def end_finale(state: BossState) -> None:
+    """Time ran out with Krampus still standing."""
+    if state.phase == "final":
+        state.phase = "escaped"
 
 
 def strike(state: BossState, user_id: int, now: float, rng) -> int:
-    if state.phase == "defeated":
-        raise BossError("Krampus is already defeated.")
+    if state.phase in ENDED:
+        raise BossError("The finale is over.")
     if state.phase != "final":
         raise BossError("The finale has not started.")
+    if time_up(state, now):
+        raise BossError("Time is up. Krampus got away.")
     if user_id not in state.teams:
         raise BossError("Only players on a team can strike.")
     previous = state.last_strike.get(user_id)
@@ -152,14 +237,28 @@ def winning_team(state: BossState) -> str | None:
 
 
 def rewards_for(state: BossState) -> dict:
-    """Who gets what. Team loot goes to the winning team first. Devoted players get a bonus crate."""
+    """Who gets what. Team loot goes to the winning team. Devoted players get a bonus crate.
+
+    `snowflakes` is user_id -> total snowflakes from the finale.
+    """
     winner = winning_team(state)
     team_members = [user for user, team in state.teams.items() if team == winner] if winner else []
-    devoted = [user for user, days in state.capped_days.items() if days >= DEVOTED_DAYS]
+    devoted = [user for user, days in active_days(state).items() if days >= DEVOTED_DAYS]
+    strikers = [user for user, damage in state.player_final_damage.items() if damage > 0]
+    snowflakes = {}
+    for user in strikers:
+        snowflakes[user] = FINALE_SNOWFLAKES + (SLAYER_SNOWFLAKES if state.phase == "defeated" else 0)
+    # Winning-team snowflakes go to members who struck or were regulars, not one-off visitors.
+    days = active_days(state)
+    for user in team_members:
+        if user in snowflakes or days.get(user, 0) >= REGULAR_DAYS:
+            snowflakes[user] = snowflakes.get(user, 0) + WINNER_SNOWFLAKES
     return {
         "winner": winner,
         "pet": team_members,
         "devoted": devoted,
+        "strikers": strikers,
+        "snowflakes": snowflakes,
     }
 
 

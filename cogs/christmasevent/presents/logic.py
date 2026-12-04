@@ -5,20 +5,22 @@ from dataclasses import dataclass, field
 GRID_SIZE = 5
 PRESENT_COUNT = GRID_SIZE * GRID_SIZE
 COOLDOWN_SECONDS = 3600
-GOLD_CHANCE = 0.08
+GOLD_CHANCE = 0.10
+# Snowflakes in a red snowflake present.
+PRESENT_SNOWFLAKES = 100
 # A player who opens this many red presents in a row gets a guaranteed gold reveal next.
 PITY_AFTER_RED = 10
 
 # (kind, title, text, weight). `kind` picks the opened-box art on the shelf and the reward icon.
 RED_REWARDS = (
     ("coal", "A lump of coal", "Naughty list, but it is warm. Nothing else inside.", 20),
-    ("snowflakes", "50 snowflakes", "A small pile of snowflakes, still cold.", 45),
+    ("snowflakes", "100 snowflakes", "A pile of snowflakes, still cold.", 45),
     ("ornament", "A glass ornament", "A keepsake for the shelf. It catches the light.", 25),
     ("crate", "A festive crate", "Tied with red ribbon. Open it from your inventory.", 10),
 )
 GOLD_REWARDS = (
-    ("gold_crate", "A golden crate", "It hums. Worth more than the rest of the grid.", 60),
-    ("krampus_shard", "A Krampus shard", "Each shard adds 10% to your strikes in the Krampus finale, up to 50%.", 40),
+    ("gold_crate", "A golden crate", "It hums. Worth more than the rest of the grid.", 50),
+    ("krampus_shard", "A Krampus shard", "Each shard adds 20% to your strikes in the Krampus finale, up to 60%.", 50),
 )
 
 
