@@ -121,9 +121,7 @@ class ChristmasPresents(commands.Cog):
         boss_note = ""
         boss = self.bot.get_cog("ChristmasBoss")
         if boss is not None:
-            counted = boss.record_action(interaction.user.id, PRESENT_DAMAGE)
-            if counted:
-                boss_note = f"\n⚔️ Your present hit Krampus for **{counted}** damage."
+            boss_note = boss.hit_note(interaction.user.id, PRESENT_DAMAGE)
             if reveal.kind == "krampus_shard":
                 shards = boss.add_shard(interaction.user.id)
                 boss_note += f"\n🔮 You hold **{shards}** Krampus shard{'s' if shards != 1 else ''}."

@@ -46,7 +46,8 @@ Everyone else sees a message saying the event is limited to testers. GM commands
 ## How players affect Krampus
 
 - Opening a present deals **25** damage. Claiming a calendar day deals **40** damage.
-- A player joins the smaller team the first time they act, including their first finale strike. For the top active players, run `krampus assign` so they are split on purpose. Assigning only moves the players you list.
+- A player joins a team the first time they open a calendar gift or a present, or with their first finale strike. The gift tells them which team they joined. `$krampus` shows a player's team and their season damage, but doesn't join them to a team.
+- New players go to the team with **less activity**, counted the same way as Krampus's health: a third per day played, up to a full regular. A tie goes to the team with fewer players. So a team that picks up drop-ins also picks up more new players, and the teams stay evenly matched. For the top active players, run `krampus assign` so they are split on purpose. Assigning only moves the players you list.
 - Each player's damage is capped at 300 per UTC day. Extra damage is not counted.
 - **Krampus scales to the players.** A *regular* is a player who has hit him on 3 different days. A player counts as a third of a regular for each day they play, until they are a full one. So someone who visits once adds only a third, and his health grows smoothly from day one. Each regular adds 2,000 to the season health and 4,000 to the finale health. The minimums are 15,000 and 10,000. His bar is the finale health, with the season health on top of it. Early in December the bar grows as players join ("growing stronger"). Then it falls.
 - Season damage wears him down to the weak point and no further, so the finale always has health to fight. Damage past that point still counts for the team. Once he is weakened he stays weakened, even if new players join.
@@ -90,7 +91,7 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `presents`, `presents open`, `presents close` | anyone / GM | Shelf status. Put the first shelf out (it restocks itself after that). Take it down and stop restocking. |
 | `calendar` (`cal`, `advent`), `calendarreset` | players / test | Your advent shelf. Reset clears your own claims (test mode). |
 | `calendarday [n]`, `calendargrants` | GM test | Pretend it is day n. Show what would have been granted. |
-| `krampus` | anyone | The tracker: health, phase, and team standings. |
+| `krampus` | anyone | The tracker: health, phase, team standings, and your own team. |
 | `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 present openers and golden finders. Players are tagged but not pinged. |
 | `krampus assign @a @b ...` | GM | Snake-draft the listed players into two teams. Most active first. |
 | `krampus damage <amount> @player` | GM | Add damage, subject to the daily cap. |

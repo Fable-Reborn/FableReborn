@@ -88,12 +88,25 @@ def assign(state: BossState, members: list) -> dict:
     return drafted
 
 
+def team_strength(state: BossState) -> dict:
+    """team -> (activity, head count). Activity weighs players the same way Krampus's health does:
+    a third per day played, up to a full regular, so drop-ins do not count like regulars."""
+    strength = {name: [0, 0] for name in TEAM_NAMES}
+    for user_id, team in state.teams.items():
+        strength[team][0] += min(state.days_active.get(user_id, 0), REGULAR_DAYS)
+        strength[team][1] += 1
+    return {name: tuple(values) for name, values in strength.items()}
+
+
 def ensure_team(state: BossState, user_id: int) -> str:
-    """Puts a player on the smaller team if they are not on one yet. Returns their team."""
+    """Puts a player on the weaker team if they are not on one yet. Returns their team.
+
+    Weaker means less activity (see team_strength); a tie goes to the team with fewer players.
+    """
     if user_id in state.teams:
         return state.teams[user_id]
-    counts = {name: sum(1 for team in state.teams.values() if team == name) for name in TEAM_NAMES}
-    team = min(TEAM_NAMES, key=lambda name: counts[name])
+    strength = team_strength(state)
+    team = min(TEAM_NAMES, key=lambda name: strength[name])
     state.teams[user_id] = team
     state.team_damage.setdefault(team, 0)
     return team

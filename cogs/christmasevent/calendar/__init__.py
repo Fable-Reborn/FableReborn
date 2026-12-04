@@ -216,9 +216,7 @@ class ChristmasCalendar(commands.Cog):
         boss_note = ""
         boss = self.bot.get_cog("ChristmasBoss")
         if boss is not None:
-            counted = boss.record_action(user_id, CALENDAR_DAMAGE)
-            if counted:
-                boss_note = f"\n⚔️ Your present hit Krampus for **{counted}** damage."
+            boss_note = boss.hit_note(user_id, CALENDAR_DAMAGE)
 
         lines = "\n".join(reward_line(kind, amount) for kind, amount in rewards)
         bonus_note = ""

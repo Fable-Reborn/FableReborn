@@ -229,6 +229,22 @@ class ChristmasBoss(commands.Cog):
         except BossError:
             return 0
 
+    def hit_note(self, user_id: int, amount: int) -> str:
+        """Records a player action and returns the lines for their reply: a welcome on the first
+        one, then the damage counted. Empty if nothing counted."""
+        joining = user_id not in self.state.teams
+        counted = self.record_action(user_id, amount)
+        note = ""
+        team = self.state.teams.get(user_id)
+        if joining and team is not None:
+            note += (
+                f"\n{TEAM_EMOJI[team]} You joined the **{team}**! "
+                "Every gift you open now hits Krampus for your team. See the standings with `$krampus top`."
+            )
+        if counted:
+            note += f"\n⚔️ Your present hit Krampus for **{counted}** damage."
+        return note
+
     def add_shard(self, user_id: int) -> int:
         """Called when a golden present holds a Krampus shard. Returns the player's shard count."""
         return logic.add_shard(self.state, user_id)
@@ -271,9 +287,21 @@ class ChristmasBoss(commands.Cog):
     @commands.group(name="krampus", invoke_without_command=True)
     @commands.guild_only()
     async def krampus(self, ctx):
-        """Show Krampus's health and phase."""
+        """Show Krampus's health and phase, and which team you are on."""
         embed, file = self._embed()
+        embed.add_field(name="Your team", value=self.team_line(ctx.author.id), inline=False)
         await ctx.send(embed=embed, file=file)
+
+    def team_line(self, user_id: int) -> str:
+        team = self.state.teams.get(user_id)
+        if team is None:
+            if self.state.phase == "final":
+                return "Not on a team yet. Press **Strike** to join one."
+            if self.state.phase in logic.ENDED:
+                return "You did not join a team this season."
+            return "Not on a team yet. Open a calendar gift (`$cal`) or a present to join one."
+        damage = logic.season_damage(self.state).get(user_id, 0)
+        return f"{TEAM_EMOJI[team]} **{team}** · your damage this season: **{damage:,}**"
 
     @krampus.command(name="top", aliases=["leaderboard", "lb"])
     async def krampus_top(self, ctx):
