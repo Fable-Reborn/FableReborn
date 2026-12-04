@@ -591,6 +591,41 @@ EVENT_THEMES = (
         description="SEASONAL / RARE / CHRONICLE 52",
     ),
 
+    # Christmas 2026: sold in the Christmas shop ($cs, cogs/christmasevent/shop).
+    event_theme(
+        "krampusnacht", "Krampusnacht",
+        accent="#c8283a",
+        event="Christmas 2026",
+        emoji="😈",
+        motif="claw",
+        title_lines=("KRAMPUS", "NACHT"),
+        epithet="HE KEEPS A LIST TOO.",
+        description="Chains and bells in a red winter wood, where Krampus walks the night before Christmas.",
+        secondary="#6e0f1c", background="#0d0709", panel="#1c0c10", text="#f6e6d8", muted="#c9a3a0",
+    ),
+    event_theme(
+        "hearthglow", "Hearthglow",
+        accent="#f2a43c",
+        event="Christmas 2026",
+        emoji="🎄",
+        motif="lantern",
+        title_lines=("HEARTH", "GLOW"),
+        epithet="COME IN FROM THE COLD.",
+        description="Fairy lights, pine and presents on a mantel above a crackling fire.",
+        secondary="#8a3b16", background="#140c07", panel="#24160c", text="#fbeedb", muted="#d6b896",
+    ),
+    event_theme(
+        "northstar", "Northstar Reindeer",
+        accent="#f3c565",
+        event="Christmas 2026",
+        emoji="🦌",
+        motif="star",
+        title_lines=("NORTHSTAR", "REINDEER"),
+        epithet="FOLLOW THE LIGHT HOME.",
+        description="A reindeer with starlight caught in its antlers, leading the way across a snowy night.",
+        secondary="#2f5f9a", background="#060c18", panel="#0e1a2e", text="#f8f2e4", muted="#b8c6dc",
+    ),
+
     # The thank-you for a birthday wish (cogs/wish), only ever given by `$wish redeem`.
     # It has a card of its own, drawn by render_wishlight: no banner and no stat panels.
     event_theme(

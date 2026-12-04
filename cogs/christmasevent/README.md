@@ -13,6 +13,24 @@ One loadable cog with three parts that share a holiday shelf:
 - On the shelf, today's present has a gold glow with twinkles, and catch-up days have a blue glow. Locked days are dimmed and slightly smaller. Pick-a-gift days carry a gold rosette. Day 25 is a larger golden present. Each present has a paper tag with its day.
 - The button says what it does: "Open Day 6 (2 more waiting)", or "Next gift in 5h 12m" while greyed out.
 - **Krampus** (`boss/`): a boss that wears down over the season, then fights the two teams in a finale.
+- **Christmas shop** (`shop/`): `$cs` sells crates, a reset potion token and three Christmas profile themes for snowflakes. It replaces the old Wintersday shop and does not sell the Christmas class (no puzzle pieces).
+
+## Christmas shop
+
+| # | Item | Snowflakes |
+|---|---|---|
+| 1-5 | Uncommon, Rare, Magic, Legendary, Divine crate | 700, 1,300, 2,000, 5,700, 8,000 |
+| 6 | Mystery crate | 1,500 |
+| 7 | Reset potion token | 2,000 |
+| 8 | Hearthglow theme (`hearthglow`) | 2,500 |
+| 9 | Northstar Reindeer theme (`northstar`) | 2,500 |
+| 10 | Krampusnacht theme (`krampusnacht`) | 4,000 |
+
+- Prices and items are in `shop/logic.py`. Crates and potions can be bought up to 25 at a time; each theme once.
+- Themes are event themes in `cogs/profile/themes.py` (`EVENT_THEMES`), shown in `$prpg themes` once bought. Their banners are `assets/profile_themes/<key>.png` (1660×554; the title is drawn over the left side). Krampusnacht and Hearthglow have stand-in banners for now and Northstar Reindeer has none (it shows a plain colour) until the painted art is saved there. Never rename a theme key once players own it.
+- In test mode every tester has a pretend wallet of 20,000 snowflakes kept in memory. Nothing touches real balances or themes. `$cs reset` refills it.
+- Live mode charges snowflakes and grants the crate column or the theme in one database transaction.
+- If the Wintersday cog is loaded, this cog takes over its `xmasshop`/`$cs` shop too. Wintersday's `$combine` (puzzle pieces into the class) is left alone; with no puzzles on sale it only matters to players who still hold old pieces.
 
 `shelf.py` draws the shelf for the grid and the calendar. `boss/art.py` draws the Krampus tracker. `common.py` holds the play rules and reward icons. `fonts.py` loads the fonts: Mountains of Christmas for the shelf headers and team names, Grenze Gotisch for the Krampus banner and stamp (both in `assets/christmas/fonts` with their licences), and the bot's own Cinzel and Lato for everything else. A missing holiday font falls back to Cinzel.
 
@@ -50,6 +68,8 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `krampus rewards` | GM | Show who would win and receive what. |
 | `krampus nextday`, `krampus reset` | GM test | Move the test clock on a day, or start Krampus over. |
 | `krampus weaken` | GM test | Drop Krampus to his weak point, so the finale can be tested without 45,000 damage. |
+| `cs`, `cs buy <number> [amount]` | players | The Christmas shop, and buying by number. The shop also has a buy menu. |
+| `cs reset`, `cs log` | test / GM test | Refill your test wallet. Show recent test purchases. |
 
 The cog loads at boot from `EXTRA_COGS` in `utils/boot_cogs.py`, or right away with `$load christmasevent`. If the old Wintersday cog is loaded, this cog takes over its `calendar` command; Wintersday's other commands keep working.
 

@@ -1,4 +1,4 @@
-"""Christmas event: the present shelf, the advent calendar, and the Krampus boss.
+"""Christmas event: the present shelf, the advent calendar, the Krampus boss, and the Christmas shop.
 
 Loaded as one cog package. Play is limited to the test channel and the tester roles in common.py.
 """
@@ -8,20 +8,24 @@ import logging
 from .boss import ChristmasBoss
 from .calendar import ChristmasCalendar
 from .presents import ChristmasPresents
+from .shop import ChristmasShop
 
 log = logging.getLogger(__name__)
 
-# Top-level commands this cog owns. The old Wintersday cog also has a `calendar` command; if it is
-# loaded, its command is taken over so this cog can load. Wintersday's other commands keep working.
-TAKEOVER = ("calendar",)
+OUR_COGS = ("ChristmasPresents", "ChristmasCalendar", "ChristmasBoss", "ChristmasShop")
+# Commands the old Wintersday cog also has. If it is loaded, they are taken over so this cog can load:
+# `calendar`, and the `xmasshop` shop with its `cs` alias. Wintersday's other commands keep working.
+TAKEOVER = ("calendar", "xmasshop", "cs", "christmasshop")
 
 
 async def setup(bot):
     for name in TAKEOVER:
         existing = bot.get_command(name)
-        if existing is not None and existing.cog_name not in ("ChristmasCalendar",):
-            bot.remove_command(name)
-            log.warning("christmasevent: took over the `%s` command from %s", name, existing.cog_name)
+        if existing is not None and existing.cog_name not in OUR_COGS:
+            # Removing by the command's own name also drops its aliases.
+            bot.remove_command(existing.name)
+            log.warning("christmasevent: took over the `%s` command from %s", existing.name, existing.cog_name)
     await bot.add_cog(ChristmasPresents(bot))
     await bot.add_cog(ChristmasCalendar(bot))
     await bot.add_cog(ChristmasBoss(bot))
+    await bot.add_cog(ChristmasShop(bot))
