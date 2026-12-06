@@ -10,8 +10,9 @@ One loadable cog:
 
 ## Advent calendar rules
 
-- `LAUNCH_DAY` in `calendar/logic.py` is the December day the calendar goes live. Days before it are shown as missed and nobody can open them.
-- Catch-up covers only the days from launch to today. The button opens the earliest waiting day first.
+- `LAUNCH_DAY` in `calendar/logic.py` is the first December day anyone can open (now 1, so every day counts). Days before it would be shown as missed.
+- **First open:** a player's very first press of **Open** hands out every single-gift day they missed, today included, in one go, with one summary. Each day still rolls its own surprise. Pick days stay on the shelf so the player still chooses. Krampus damage from it is capped at 300 for that day like any other.
+- After that, catch-up is one day per press. The button opens the earliest waiting day first.
 - A player who opens every day from launch to day 25 gets the **Advent Keeper bonus** once (`COMPLETION_BONUS`: 1 Legendary crate and 500 snowflakes).
 - On the shelf, today's present has a gold glow with twinkles, and catch-up days have a blue glow. Locked days are dimmed and slightly smaller. Pick-a-gift days carry a gold rosette. Day 25 is a larger golden present. Each present has a paper tag with its day.
 - The button says what it does: "Open Day 6 (2 more waiting)", or "Next gift in 5h 12m" while greyed out.
@@ -98,7 +99,7 @@ A simulated season (Dec 5–25), one present a day with catch-up, with a realist
 
 Krampus reaches his weak point on about the same day at any size, so the finale can be planned for Dec 22–23. A good turnout wins with a few rounds to spare, half the usual crowd is a coin flip, and a poor turnout loses. The gap between the teams' season damage stayed around 1–2%.
 
-Event snowflakes per player: up to 2,000 from a full calendar (including the Advent Keeper bonus), about 300 from trading coal, 500 to 2,000 from the finale, and activity snowflakes (below). All three themes together cost 9,000; a Legendary crate costs 5,700.
+Event snowflakes per player: up to about 2,250 from a full calendar (including the Advent Keeper bonus), about 300 from trading coal, 500 to 2,000 from the finale, and activity snowflakes (below). All three themes together cost 9,000; a Legendary crate costs 5,700.
 
 ## Activity snowflakes
 

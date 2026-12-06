@@ -313,6 +313,12 @@ class ChristmasCalendar(commands.Cog):
         open_now = logic.claimable_days(today, claimed)
         if not open_now:
             return await interaction.response.send_message("Nothing to open right now.", ephemeral=True)
+        if not claimed:
+            # A player's first open hands out every single-gift day they missed, today included, at
+            # once. Pick days stay on the shelf so the player still chooses.
+            backlog = [day for day in open_now if len(DAYS[day]) == 1]
+            if len(backlog) > 1:
+                return await self._claim_backlog(interaction, owner_id, backlog, allowed)
         day = open_now[0]
         if len(DAYS[day]) > 1:
             return await interaction.response.send_message(
@@ -321,6 +327,66 @@ class ChristmasCalendar(commands.Cog):
                 ephemeral=True,
             )
         await self._claim_and_reply(interaction, owner_id, day, 0, from_board=True, allowed=allowed)
+
+    async def _claim_backlog(self, interaction: discord.Interaction, user_id: int, days: list, allowed: frozenset):
+        """Opens several days in one press. Each day is its own claim (and its own transaction), so a
+        failure part-way keeps the days already opened and leaves the rest on the shelf."""
+        opened, totals, surprises, bonus = [], {}, [], None
+        for day in days:
+            try:
+                rewards, day_bonus, extra = await self._record_claim(user_id, day, 0)
+            except CalendarError:
+                continue  # opened by a double press a moment ago
+            except store.NoCharacter:
+                if not opened:
+                    return await interaction.response.send_message(store.NO_CHARACTER, ephemeral=True)
+                break
+            except Exception:
+                log.exception("Christmas calendar: catch-up claim failed for %s day %s", user_id, day)
+                break
+            opened.append(day)
+            for kind, amount in rewards + (EXTRAS[extra].rewards if extra else ()):
+                totals[kind] = totals.get(kind, 0) + amount
+            if extra == "coal":
+                totals["coal"] = totals.get("coal", 0) + 1
+            elif is_golden(extra):
+                inside = "a **Krampus shard** (+20% finale strikes)" if extra == "krampus_shard" else ", ".join(
+                    reward_line(kind, amount) for kind, amount in EXTRAS[extra].rewards)
+                surprises.append(f"✨ Day {day} was golden: {inside}")
+            bonus = bonus or day_bonus
+        if not opened:
+            return await interaction.response.send_message("Nothing to open right now.", ephemeral=True)
+
+        boss_note = ""
+        boss = self.bot.get_cog("ChristmasBoss")
+        if boss is not None:
+            boss_note = await boss.hit_note(user_id, CALENDAR_DAMAGE * len(opened))
+        lines = "\n".join(
+            f"🪨 **{amount}** coal" if kind == "coal" else reward_line(kind, amount) for kind, amount in totals.items()
+        )
+        waiting = [day for day in logic.claimable_days(*self._snapshot(user_id)) if day not in opened]
+        waiting_note = ""
+        if waiting:
+            which = f"Day {waiting[0]} has" if len(waiting) == 1 else "Days " + ", ".join(map(str, waiting)) + " have"
+            waiting_note = f"\n\n🎀 {which} a pick between two gifts. Press **Open** again to choose."
+        bonus_note = ""
+        if bonus:
+            bonus_lines = "\n".join(reward_line(kind, amount) for kind, amount in bonus)
+            bonus_note = f"\n\n🏅 **{logic.COMPLETION_BONUS.label}!**\n{bonus_lines}"
+        note = "\n\n🧪 Test mode: nothing was granted." if common.TEST_MODE else ""
+        span = f"Day {opened[0]}" if len(opened) == 1 else f"Days {opened[0]}–{opened[-1]}"
+        golden_lines = ("\n\n" + "\n".join(surprises)) if surprises else ""
+        embed = discord.Embed(
+            title=f"🎁 Welcome! You opened {len(opened)} presents",
+            description=(
+                f"Everything you missed so far ({span}) is yours:\n{lines}"
+                f"{golden_lines}{boss_note}{waiting_note}{bonus_note}{note}"
+            )[:4000],
+            colour=GOLD_COLOUR if surprises else CALENDAR_COLOUR,
+        )
+        board_embed, board_file, board_view = self._board(user_id, allowed)
+        await interaction.response.edit_message(embed=board_embed, attachments=[board_file], view=board_view)
+        await interaction.followup.send(embed=embed, ephemeral=True)
 
     async def claim_choice(self, interaction: discord.Interaction, day: int, index: int, owner_id: int):
         await self._claim_and_reply(interaction, owner_id, day, index, from_board=False)

@@ -10,7 +10,7 @@ EVENT_YEAR = 2026
 # Day N unlocks at 00:00 UTC on December N. Same moment for every player.
 # The December day the calendar goes live. Days before it are missed for everyone and cannot be opened.
 # Catch-up covers only the days from launch to today.
-LAUNCH_DAY = 5
+LAUNCH_DAY = 1  # every day from Dec 1 can be opened; a player's first open hands out all they missed
 # True: a player who was away can claim every unlocked day they missed since launch (each once).
 # False: each day can only be claimed on its own day.
 CATCH_UP = True
