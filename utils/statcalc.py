@@ -19,7 +19,9 @@ The live total in get_raidstats and battle health is:
 
 Stars multiply one weapon. The class fit is added after that percent, then the
 single raid multiplier hits the whole gear total. The amulet is added on last.
-Health is only addition. The health number sold beside the attack multiplier
+Worn armory pieces (when the armory is open) multiply the weapon part by
+(1 + gear percent) before the flats, add flat armor to defense, and add
+Vitality to health. Health is only addition. The health number sold beside the attack multiplier
 adds +5 profile HP per purchase.
 """
 from __future__ import annotations
@@ -367,6 +369,14 @@ class Sheet:
     amulet_atk: Decimal = Decimal(0)
     amulet_def: Decimal = Decimal(0)
     amulet_hp: Decimal = Decimal(0)
+    # Worn armory pieces (the equipment system). Loaded from the account, not sliders.
+    # gear_pct scales only the weapon part of attack. gear_armor is flat armor.
+    # gear_health is the flat Vitality HP. All three are 0 while the armory is closed.
+    gear_pct: Decimal = Decimal(0)
+    gear_armor: Decimal = Decimal(0)
+    gear_health: Decimal = Decimal(0)
+    # Class-fit damage already inside other_damage. It is a flat, so gear_pct skips it.
+    other_fit_damage: Decimal = Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -397,6 +407,9 @@ class Result:
     profile_hp: Decimal
     level_hp: Decimal
     stat_hp_bonus: Decimal
+    gear_pct: Decimal = Decimal(0)
+    gear_armor: Decimal = Decimal(0)
+    gear_health: Decimal = Decimal(0)
 
 
 def example_sheet() -> Sheet:
@@ -481,8 +494,16 @@ def compute(sheet: Sheet) -> Result:
         sheet.left_damage, sheet.left_armor, sheet.left_stars, sheet.left_soul, sheet.left_fit,
     )
     race_damage, race_armor = race_bonus(sheet.race)
-    gear_attack = right_damage + left_damage + D(sheet.other_damage) + race_damage + D(sheet.class_damage)
-    gear_defense = right_armor + left_armor + D(sheet.other_armor) + race_armor + D(sheet.class_armor)
+    # Same order as get_damage_armor_for: the weapon part (stars and soulbound
+    # already in) is scaled by the armory percent, then the flats are added.
+    # Class fit, race and class grade are flats, so the percent does not touch them.
+    gear_pct = D(sheet.gear_pct)
+    fit_flat = FITS[int(sheet.right_fit)][0] + FITS[int(sheet.left_fit)][0] + D(sheet.other_fit_damage)
+    weapon_part = right_damage + left_damage + D(sheet.other_damage) - fit_flat
+    gear_attack = weapon_part * (Decimal(1) + gear_pct) + fit_flat + race_damage + D(sheet.class_damage)
+    gear_defense = (
+        right_armor + left_armor + D(sheet.other_armor) + D(sheet.gear_armor) + race_armor + D(sheet.class_armor)
+    )
     point_attack = D(sheet.stat_atk) * STAT_ATTACK_DEFENSE_PER_POINT
     point_defense = D(sheet.stat_def) * STAT_ATTACK_DEFENSE_PER_POINT
     city_bonus = D(sheet.city) * CITY_STEP
@@ -496,7 +517,8 @@ def compute(sheet: Sheet) -> Result:
     level_hp = D(sheet.level) * HP_PER_LEVEL
     stat_hp_bonus = D(sheet.stat_hp) * D(STAT_HEALTH_PER_POINT)
     profile_hp = D(sheet.profile_hp)
-    health = D(BASE_HP) + profile_hp + level_hp + stat_hp_bonus + amulet_hp
+    gear_health = D(sheet.gear_health)
+    health = D(BASE_HP) + profile_hp + level_hp + stat_hp_bonus + amulet_hp + gear_health
     return Result(
         right_damage=right_damage,
         right_armor=right_armor,
@@ -524,6 +546,9 @@ def compute(sheet: Sheet) -> Result:
         profile_hp=profile_hp,
         level_hp=level_hp,
         stat_hp_bonus=stat_hp_bonus,
+        gear_pct=gear_pct,
+        gear_armor=D(sheet.gear_armor),
+        gear_health=gear_health,
     )
 
 
@@ -579,6 +604,9 @@ def sheet_from_equipped(
     amulet_attack=0,
     amulet_defense=0,
     amulet_hp=0,
+    gear_pct=0,
+    gear_armor=0,
+    gear_health=0,
     items=None,
 ) -> Sheet:
     """Split equipped rows into the two hands plus a finished pile for the rest."""
@@ -587,6 +615,7 @@ def sheet_from_equipped(
     left = None
     other_damage = Decimal(0)
     other_armor = Decimal(0)
+    other_fit_damage = Decimal(0)
     for item in items or []:
         hand = str(_item_value(item, "hand", "any") or "any").strip().lower()
         state = _hand_from_item(item, lines, two_handed=(hand == "both"))
@@ -619,6 +648,7 @@ def sheet_from_equipped(
         if overflow:
             other_damage += state["finished_damage"]
             other_armor += state["finished_armor"]
+            other_fit_damage += FITS[state["fit"]][0]
     right = right or _blank_hand("Empty")
     left = left or _blank_hand("Empty")
     known_race = race if race in RACE_NAMES else "None"
@@ -654,6 +684,10 @@ def sheet_from_equipped(
         amulet_atk=D(amulet_attack),
         amulet_def=D(amulet_defense),
         amulet_hp=D(amulet_hp),
+        gear_pct=D(gear_pct),
+        gear_armor=D(gear_armor),
+        gear_health=D(gear_health),
+        other_fit_damage=other_fit_damage,
     )
 
 
@@ -943,6 +977,15 @@ def _modifier_lines(sheet: Sheet) -> list[str]:
         lines.append(f"Raid hall {fmt(sheet.city)}")
     if D(sheet.other_damage) or D(sheet.other_armor):
         lines.append(f"Other gear {fmt(sheet.other_damage)} dmg, {fmt(sheet.other_armor)} armor")
+    if D(sheet.gear_pct) or D(sheet.gear_armor) or D(sheet.gear_health):
+        armory = []
+        if D(sheet.gear_pct):
+            armory.append(f"{signed(D(sheet.gear_pct) * 100)}% weapon damage")
+        if D(sheet.gear_armor):
+            armory.append(f"{signed(sheet.gear_armor)} armor")
+        if D(sheet.gear_health):
+            armory.append(f"{signed(sheet.gear_health)} hp")
+        lines.append("Armory " + ", ".join(armory))
     if D(sheet.amulet_atk) or D(sheet.amulet_def) or D(sheet.amulet_hp):
         lines.append(
             f"Amulet {signed(sheet.amulet_atk)} atk, {signed(sheet.amulet_def)} def, {signed(sheet.amulet_hp)} hp"
@@ -953,7 +996,7 @@ def _modifier_lines(sheet: Sheet) -> list[str]:
 def _hint(sheet: Sheet, result: Result, active: str) -> str:
     if active in {"right_damage", "left_damage"}:
         pct = result.right_pct if active.startswith("right") else result.left_pct
-        worth = (Decimal(1) + pct) * result.attack_multiplier
+        worth = (Decimal(1) + pct) * (Decimal(1) + result.gear_pct) * result.attack_multiplier
         return f"+1 damage adds {signed(worth)} attack"
     if active in {"right_armor", "left_armor"}:
         pct = result.right_pct if active.startswith("right") else result.left_pct

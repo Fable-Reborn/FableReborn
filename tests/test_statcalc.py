@@ -248,6 +248,91 @@ class TestEquippedGear(unittest.TestCase):
         self.assertLess(len(text), 1200)
 
 
+class TestArmoryBonuses(unittest.TestCase):
+    def test_percent_scales_only_the_weapon_part(self):
+        # 100 × 1.20 stars = 120 weapon part, +5 class fit. Armory +10% hits the 120 only.
+        sheet = _blade(gear_pct=Decimal("0.10"), amulet_atk=Decimal(0))
+        result = statcalc.compute(sheet)
+        self.assertEqual(result.gear_attack, Decimal("120") * Decimal("1.10") + Decimal(5))
+
+    def test_race_and_grade_flats_are_not_scaled(self):
+        sheet = _blade(
+            right_fit=0, race="Elf", class_damage=4, gear_pct=Decimal("0.50"), amulet_atk=Decimal(0)
+        )
+        result = statcalc.compute(sheet)
+        # Elf is +3 attack, grade +4. Only the 120 weapon part is multiplied.
+        self.assertEqual(result.gear_attack, Decimal("120") * Decimal("1.5") + Decimal(3) + Decimal(4))
+
+    def test_flat_armor_adds_to_defense_and_is_multiplied_by_the_raid_multiplier(self):
+        sheet = _blade(gear_armor=Decimal(30), profile_def=Decimal(2), amulet_atk=Decimal(0))
+        result = statcalc.compute(sheet)
+        self.assertEqual(result.gear_defense, Decimal(30))
+        self.assertEqual(result.raid_defense, Decimal(60))
+
+    def test_vitality_adds_flat_health(self):
+        base = statcalc.compute(_blade())
+        geared = statcalc.compute(_blade(gear_health=Decimal(125)))
+        self.assertEqual(geared.health - base.health, Decimal(125))
+
+    def test_zero_armory_changes_nothing(self):
+        plain = statcalc.compute(_blade())
+        zero = statcalc.compute(
+            _blade(gear_pct=Decimal(0), gear_armor=Decimal(0), gear_health=Decimal(0))
+        )
+        self.assertEqual(plain, zero)
+
+    def test_matches_the_live_component_formula(self):
+        from classes.equipment.stats import apply_component_bonus
+
+        pct, gear_armor = Decimal("0.137"), Decimal("22.5")
+        sheet = statcalc.sheet_from_equipped(
+            classes=["Warrior"],
+            race="Human",
+            gear_pct=pct,
+            gear_armor=gear_armor,
+            items=[
+                {"type": "Sword", "hand": "right", "damage": 100, "armor": 5, "stars": 3},
+                {"type": "Shield", "hand": "left", "armor": 40},
+                {"type": "Axe", "hand": "any", "damage": 50, "stars": 1},
+            ],
+        )
+        result = statcalc.compute(sheet)
+        # get_damage_armor_for sums the progressed weapon part of every piece, then:
+        sword_damage, sword_armor, _ = statcalc._contribute(100, 5, 3, 0, 0)
+        shield_damage, shield_armor, _ = statcalc._contribute(0, 40, 0, 0, 0)
+        axe_damage, axe_armor, _ = statcalc._contribute(50, 0, 1, 0, 0)
+        race_damage, race_armor = statcalc.race_bonus("Human")
+        damage, armor = apply_component_bonus(
+            sword_damage + shield_damage + axe_damage,
+            sword_armor + shield_armor + axe_armor,
+            race_damage + (5 if "Warrior" in statcalc.class_grades(["Warrior"])[2] else 0),
+            race_armor,
+            pct,
+            gear_armor,
+        )
+        self.assertEqual(result.gear_attack, damage)
+        self.assertEqual(result.gear_defense, armor)
+
+    def test_overflow_weapon_class_fit_stays_flat(self):
+        sheet = statcalc.sheet_from_equipped(
+            classes=["Grunt", "Adventurer"],
+            gear_pct=Decimal("0.10"),
+            items=[
+                {"type": "Sword", "hand": "right", "damage": 10},
+                {"type": "Shield", "hand": "left", "armor": 10},
+                {"type": "Axe", "hand": "any", "damage": 10, "stars": 2},
+            ],
+        )
+        # Sword 10 + 5 fit. Axe 10 × 1.08 = 10.8, +5 fit. The 10% covers 20.8 only.
+        self.assertEqual(statcalc.compute(sheet).gear_attack, Decimal("20.8") * Decimal("1.1") + Decimal(10))
+
+    def test_card_names_the_armory_and_still_fits(self):
+        sheet = _blade(gear_pct=Decimal("0.125"), gear_armor=Decimal(30), gear_health=Decimal(80))
+        text = statcalc.card(sheet, "right_damage")
+        self.assertIn("Armory", text)
+        self.assertLess(len(text), 1200)
+
+
 class TestCogSurface(unittest.TestCase):
     def test_the_calculator_only_reads(self):
         import re

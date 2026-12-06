@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 
 from classes.endgame import soulbound_level_from_xp
+from classes.equipment.repository import equipped_combat_bonus, equipped_vitality
 from utils import misc as rpgtools
 from utils import statcalc
 from utils.i18n import _, locale_doc
@@ -273,6 +274,16 @@ class StatCalc(commands.Cog):
                 "SELECT attack, defense, hp FROM amulets WHERE user_id=$1 AND equipped=true",
                 user_id,
             )
+            # Worn armory pieces count in combat only while the armory is open,
+            # so the calculator reads them under the same switch (read-only).
+            gear_pct = gear_armor = gear_health = 0
+            if getattr(self.bot, "equipment_combat_enabled", False):
+                try:
+                    gear_pct, gear_armor = await equipped_combat_bonus(conn, user_id)
+                    gear_health = await equipped_vitality(conn, user_id)
+                except Exception:
+                    log.exception("statcalc armory read skipped for %s", user_id)
+                    gear_pct = gear_armor = gear_health = 0
             city = 0
             if row["guild"]:
                 buildings = await self.bot.get_city_buildings(row["guild"], conn=conn)
@@ -307,6 +318,9 @@ class StatCalc(commands.Cog):
             amulet_attack=(amulet["attack"] if amulet else 0) or 0,
             amulet_defense=(amulet["defense"] if amulet else 0) or 0,
             amulet_hp=(amulet["hp"] if amulet else 0) or 0,
+            gear_pct=gear_pct,
+            gear_armor=gear_armor,
+            gear_health=gear_health,
             items=prepared,
         )
 
