@@ -336,7 +336,7 @@ def _plaques(image: Image.Image, phase: str, teams_damage: dict, team_counts: di
             leader = first if scores[first] > scores[second] else second
             caption = f"{leader} lead by {lead:,}"
     else:
-        caption = "No damage yet. Open presents to strike first."
+        caption = "No damage yet. Open your advent present to strike first."
     draw.text(((BAR_LEFT + BAR_RIGHT) // 2, 374), caption, font=font("bold", 15), fill=FROST, anchor="mm", stroke_width=2, stroke_fill=SHADOW)
 
 

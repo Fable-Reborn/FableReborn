@@ -18,16 +18,19 @@ TEAM_NAMES = ("Snow Elves", "Gingerbread Guard")
 REGULAR_DAYS = 3
 SEASON_HP_PER_REGULAR = 2000
 MIN_SEASON_HP = 15000
-FINALE_HP_PER_REGULAR = 4000
-MIN_FINALE_HP = 10000
+FINALE_HP_PER_REGULAR = 1800
+MIN_FINALE_HP = 8000
 # Most damage one player can add to the boss in one UTC day. Extra damage is not counted.
 DAILY_CAP = 300
 # Days with at least one hit that earn the devoted reward (the season runs 21 days).
 DEVOTED_DAYS = 15
+# The finale plays itself, like a raid: players join during the gathering, then every fighter
+# strikes once a round. Each round Krampus chains a few fighters, who sit out the next round.
+GATHER_MINUTES = 15
+FINALE_ROUNDS = 20
+ROUND_SECONDS = 20
 STRIKE_DAMAGE = (100, 300)
-STRIKE_COOLDOWN_SECONDS = 30
-# The finale ends when Krampus falls or this runs out, whichever comes first.
-FINALE_MINUTES = 30
+LASH_SHARE = 0.10  # share of fighters chained each round (at least one)
 # Krampus shards from golden presents add this much to a player's finale strikes, up to the cap.
 SHARD_BONUS = 0.20
 SHARD_BONUS_CAP = 0.60
@@ -36,7 +39,7 @@ FINALE_SNOWFLAKES = 500  # every player who struck
 WINNER_SNOWFLAKES = 1000  # every member of the winning team
 SLAYER_SNOWFLAKES = 500  # every player who struck, if Krampus fell before time ran out
 
-PHASES = ("ticking", "vulnerable", "final", "defeated", "escaped")
+PHASES = ("ticking", "vulnerable", "gathering", "final", "defeated", "escaped")
 ENDED = ("defeated", "escaped")
 
 # Kept for older imports: the starting bar before anyone has played.
@@ -60,9 +63,12 @@ class BossState:
     capped_days: dict = field(default_factory=dict)  # user_id -> days that hit the cap
     final_damage: dict = field(default_factory=dict)  # team name -> damage in the finale
     player_final_damage: dict = field(default_factory=dict)  # user_id -> their damage in the finale
-    last_strike: dict = field(default_factory=dict)  # user_id -> timestamp
     shards: dict = field(default_factory=dict)  # user_id -> Krampus shards found in presents
-    finale_ends: float = 0.0  # timestamp the finale runs out
+    gather_ends: float = 0.0  # when the join window closes and the fight starts
+    joined: list = field(default_factory=list)  # user ids who joined the finale, in join order
+    chained: list = field(default_factory=list)  # fighters sitting out the next round
+    round: int = 0  # finale rounds played
+    weakened_announced: bool = False  # the "he is weakened" post went out
     rewards_granted: bool = False  # set once the finale has paid out, so it can never pay twice
     days_active: dict = field(default_factory=dict)  # user_id -> days with at least one hit
     regular_count: int = 0  # players with REGULAR_DAYS or more active days
@@ -197,49 +203,79 @@ def shard_bonus(state: BossState, user_id: int) -> float:
     return min(SHARD_BONUS * state.shards.get(user_id, 0), SHARD_BONUS_CAP)
 
 
-def start_finale(state: BossState, now: float) -> None:
+def start_gathering(state: BossState, now: float) -> None:
+    """Opens the finale's join window. Krampus must be vulnerable."""
     if state.phase != "vulnerable":
         raise BossError("Krampus is not vulnerable yet, so the finale cannot start.")
     refresh(state)
-    state.phase = "final"
+    state.phase = "gathering"
     state.hp = state.weak_hp
-    state.finale_ends = now + FINALE_MINUTES * 60
+    state.gather_ends = now + GATHER_MINUTES * 60
+    state.round = 0
 
 
-def time_up(state: BossState, now: float) -> bool:
-    return state.phase == "final" and now >= state.finale_ends
-
-
-def end_finale(state: BossState) -> None:
-    """Time ran out with Krampus still standing."""
-    if state.phase == "final":
-        state.phase = "escaped"
-
-
-def strike(state: BossState, user_id: int, now: float, rng) -> int:
-    if state.phase in ENDED:
-        raise BossError("The finale is over.")
-    if state.phase != "final":
-        raise BossError("The finale has not started.")
-    if time_up(state, now):
-        raise BossError("Time is up. Krampus got away.")
+def join_finale(state: BossState, user_id: int) -> bool:
+    """Adds a fighter during the gathering. Returns False if they had already joined."""
+    if state.phase != "gathering":
+        raise BossError("The finale is not taking fighters right now." if state.phase != "final"
+                        else "The fight has already started. Join quicker next time!")
     if user_id not in state.teams:
-        raise BossError("Only players on a team can strike.")
-    previous = state.last_strike.get(user_id)
-    if previous is not None and now - previous < STRIKE_COOLDOWN_SECONDS:
-        wait = int(STRIKE_COOLDOWN_SECONDS - (now - previous)) + 1
-        raise BossError(f"Your arm needs a moment. Strike again in {wait}s.")
-    rolled = round(rng.randint(*STRIKE_DAMAGE) * (1 + shard_bonus(state, user_id)))
-    damage = min(state.hp, rolled)
-    state.last_strike[user_id] = now
-    team = state.teams[user_id]
-    state.final_damage[team] = state.final_damage.get(team, 0) + damage
-    state.player_final_damage[user_id] = state.player_final_damage.get(user_id, 0) + damage
-    state.hp -= damage
-    if state.hp <= 0:
-        state.hp = 0
-        state.phase = "defeated"
-    return damage
+        raise BossError("Only players on a team can fight.")
+    if user_id in state.joined:
+        return False
+    state.joined.append(user_id)
+    return True
+
+
+def begin_fight(state: BossState) -> None:
+    """Closes the join window. With nobody to fight him, Krampus escapes at once."""
+    if state.phase != "gathering":
+        raise BossError("There is no gathering to close.")
+    state.phase = "final" if state.joined else "escaped"
+    state.round = 0
+    state.chained = []
+
+
+def play_round(state: BossState, rng) -> dict:
+    """One round: every fighter not in chains strikes, then Krampus chains a few for the next round.
+
+    Returns what happened: round number, damage dealt, the top hit, who was chained, and who landed
+    the final blow (or None).
+    """
+    if state.phase != "final":
+        raise BossError("The fight is not running.")
+    state.round += 1
+    resting = set(state.chained)
+    fighters = [user for user in state.joined if user not in resting]
+    rng.shuffle(fighters)
+    total, top, finisher = 0, (None, 0), None
+    for user_id in fighters:
+        rolled = round(rng.randint(*STRIKE_DAMAGE) * (1 + shard_bonus(state, user_id)))
+        damage = min(state.hp, rolled)
+        if damage <= 0:
+            break
+        team = state.teams[user_id]
+        state.final_damage[team] = state.final_damage.get(team, 0) + damage
+        state.player_final_damage[user_id] = state.player_final_damage.get(user_id, 0) + damage
+        state.hp -= damage
+        total += damage
+        if damage > top[1]:
+            top = (user_id, damage)
+        if state.hp <= 0:
+            state.hp = 0
+            state.phase = "defeated"
+            finisher = user_id
+            break
+    chained = []
+    if state.phase == "final":
+        count = min(len(state.joined), max(1, round(len(state.joined) * LASH_SHARE)))
+        chained = rng.sample(state.joined, count)
+        if state.round >= FINALE_ROUNDS:
+            state.phase = "escaped"
+            chained = []
+    state.chained = chained
+    return {"round": state.round, "damage": total, "top": top, "chained": chained, "finisher": finisher,
+            "fighters": len(fighters)}
 
 
 def winning_team(state: BossState) -> str | None:
@@ -258,7 +294,7 @@ def winning_team(state: BossState) -> str | None:
 
 
 def rewards_for(state: BossState) -> dict:
-    """Who gets what. Team loot goes to the winning team. Devoted players get a bonus crate.
+    """Who gets what. Team loot goes to the winning team. Devoted players pick a bonus crate.
 
     `snowflakes` is user_id -> total snowflakes from the finale.
     """
@@ -298,16 +334,16 @@ def ranking(scores: dict) -> list:
 
 # Real rewards when the finale ends: the winning team gets a Krampus egg (the pet is in monsters.json).
 WINNER_REWARD = (KRAMPUS_EGG, 1)
-DEVOTED_REWARD = ("crate:legendary", 1)
+# Devoted players choose one of these with `$krampus claim` once the finale is over.
+DEVOTED_CHOICES = ("crate:legendary", "crate:fortune", "crate:divine")
 
 
 # ---- saving -------------------------------------------------------------------------
 # JSON keys must be strings, so user ids become strings and (user, day) becomes "user:day".
-# Strike cooldowns are not saved: they only last 30 seconds.
 
 _ID_MAPS = ("teams", "capped_days", "player_final_damage", "shards", "days_active")
-_PLAIN = ("hp", "max_hp", "weak_hp", "phase", "finale_ends", "regular_count", "regular_units", "rewards_granted",
-          "team_damage", "final_damage")
+_PLAIN = ("hp", "max_hp", "weak_hp", "phase", "gather_ends", "round", "regular_count", "regular_units",
+          "rewards_granted", "weakened_announced", "team_damage", "final_damage", "joined", "chained")
 
 
 def to_dict(state: BossState) -> dict:
@@ -323,6 +359,8 @@ def from_dict(data: dict) -> BossState:
     for name in _PLAIN:
         if name in data:
             setattr(state, name, data[name])
+    state.joined = [int(user) for user in state.joined]
+    state.chained = [int(user) for user in state.chained]
     for name in _ID_MAPS:
         setattr(state, name, {int(user): value for user, value in data.get(name, {}).items()})
     state.day_damage = {

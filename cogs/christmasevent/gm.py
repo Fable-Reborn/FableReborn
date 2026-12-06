@@ -6,6 +6,7 @@ do not hit Krampus, so they cannot move the team race.
 """
 
 import logging
+from datetime import datetime, timezone
 
 import discord
 from discord.ext import commands
@@ -61,6 +62,36 @@ def parse_days(text: str, today: int, claimed: set) -> list:
     return picks
 
 
+class ConfirmReset(discord.ui.View):
+    """Yes / No for the snowflake reset. Only the GM who asked can press it."""
+
+    def __init__(self, gm_id: int):
+        super().__init__(timeout=60)
+        self.gm_id = gm_id
+        self.confirmed = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.gm_id:
+            await interaction.response.send_message("Only the GM who asked can confirm this.", ephemeral=True)
+            return False
+        return True
+
+    async def _answer(self, interaction: discord.Interaction, yes: bool):
+        self.confirmed = yes
+        for item in self.children:
+            item.disabled = True
+        await interaction.response.edit_message(view=self)
+        self.stop()
+
+    @discord.ui.button(label="Reset everyone to 0", style=discord.ButtonStyle.danger)
+    async def yes(self, interaction: discord.Interaction, _button):
+        await self._answer(interaction, True)
+
+    @discord.ui.button(label="Cancel", style=discord.ButtonStyle.secondary)
+    async def no(self, interaction: discord.Interaction, _button):
+        await self._answer(interaction, False)
+
+
 class ChristmasGM(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
@@ -92,13 +123,14 @@ class ChristmasGM(commands.Cog):
         given, skipped, bonus_note = [], [], ""
         for day, option in picks:
             try:
-                rewards, bonus = await calendar._record_claim(member.id, day, option, source=f"gm:{ctx.author.id}", check=False)
+                rewards, bonus, extra = await calendar._record_claim(member.id, day, option, source=f"gm:{ctx.author.id}", check=False)
             except CalendarError as error:
                 skipped.append(f"day {day} ({error})")
                 continue
             except store.NoCharacter:
                 return await ctx.send(f"{member.display_name} has no character, so nothing can be given.")
-            given.append(f"Day {day}: " + ", ".join(reward_line(kind, amount) for kind, amount in rewards))
+            surprise = f" + {extra.replace('_', ' ')}" if extra else ""
+            given.append(f"Day {day}: " + ", ".join(reward_line(kind, amount) for kind, amount in rewards) + surprise)
             if bonus:
                 bonus_note = "\n🏅 That completed their calendar: " + ", ".join(reward_line(k, a) for k, a in bonus)
             self._record(ctx.author.id, member.id, f"calendar day {day} option {option + 1}", why)
@@ -125,11 +157,10 @@ class ChristmasGM(commands.Cog):
         if not 1 <= amount <= most:
             return await ctx.send(f"Give between 1 and {most:,} {name} at a time.")
         if kind == "coal":
-            presents = self.bot.get_cog("ChristmasPresents")
-            if presents is None:
-                return await ctx.send("The present shelf isn't loaded.")
-            presents.coal[member.id] = presents.coal.get(member.id, 0) + amount
-            await presents.save(member.id)
+            calendar = self.bot.get_cog("ChristmasCalendar")
+            if calendar is None:
+                return await ctx.send("The calendar isn't loaded.")
+            await calendar.give_coal(member.id, amount)
         elif kind == "shard":
             boss = self.bot.get_cog("ChristmasBoss")
             if boss is None:
@@ -159,3 +190,42 @@ class ChristmasGM(commands.Cog):
             return await ctx.send("No GM gifts yet.")
         lines = [f"<@{gm}> → <@{user}>: {what}" + (f" ({why})" if why else "") for gm, user, what, why in self.gift_log[-15:]]
         await ctx.send("\n".join(reversed(lines))[:1900], allowed_mentions=discord.AllowedMentions.none())
+
+    @commands.command(name="snowflakereset")
+    @is_gm()
+    async def snowflake_reset(self, ctx):
+        """[GM] Set every player's snowflakes to 0 before the event starts. Saves a backup table first.
+
+        The Christmas shop has no stock to reset: crates and bundles are unlimited, and each theme
+        can be bought once per player (owning it is what stops a second buy)."""
+        pool = getattr(self.bot, "pool", None)
+        if pool is None:
+            return await ctx.send("No database.")
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT COUNT(*) AS players, COALESCE(SUM(snowflakes), 0) AS total FROM profile WHERE snowflakes <> 0;"
+            )
+        if not row["players"]:
+            return await ctx.send("Nobody has any snowflakes. Nothing to reset.")
+        view = ConfirmReset(ctx.author.id)
+        prompt = await ctx.send(
+            f"⚠️ This sets **{row['players']:,}** players' snowflakes to 0 ({row['total']:,} snowflakes in all). "
+            "A backup table is saved first. Are you sure?",
+            view=view,
+        )
+        await view.wait()
+        if not view.confirmed:
+            return await prompt.edit(content="Snowflake reset cancelled. Nothing changed.", view=None)
+        backup = "christmas_snowflake_backup_" + datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                # The name is built from the clock only, never from user input.
+                await conn.execute(
+                    f'CREATE TABLE {backup} AS SELECT "user", snowflakes FROM profile WHERE snowflakes <> 0;'
+                )
+                done = await conn.execute("UPDATE profile SET snowflakes = 0 WHERE snowflakes <> 0;")
+        log.warning("Christmas GM: %s reset all snowflakes (%s); backup in %s", ctx.author.id, done, backup)
+        await prompt.edit(
+            content=f"❄️ Done. **{row['players']:,}** players are back to 0 snowflakes. Backup table: `{backup}`.",
+            view=None,
+        )

@@ -90,48 +90,52 @@ class ChristmasShop(commands.Cog):
         return int(balance or 0), {row["theme_key"] for row in rows}, True
 
     def _coal(self, user_id: int) -> int:
-        presents = self.bot.get_cog("ChristmasPresents")
-        return presents.coal.get(user_id, 0) if presents is not None else 0
+        calendar = self.bot.get_cog("ChristmasCalendar")
+        return calendar.coal.get(user_id, 0) if calendar is not None else 0
 
     async def _coal_trade(self, user_id: int, item: Item, quantity: int) -> tuple:
-        """Trades present-shelf coal. Returns (coal spent, coal left). Raises ShopError.
+        """Trades advent coal. Returns (coal spent, coal left). Raises ShopError.
 
-        The coal is taken before anything waits, so a double press cannot spend the same coal twice,
-        and it is given back if the trade fails.
+        The coal is set aside before anything waits, so a double press cannot spend it twice. Live,
+        the database only takes it if the player still has enough, in the same transaction as the
+        snowflakes. If the trade fails, the coal is given back.
         """
-        presents = self.bot.get_cog("ChristmasPresents")
+        calendar = self.bot.get_cog("ChristmasCalendar")
         boss = self.bot.get_cog("ChristmasBoss")
-        if presents is None or (item.kind == "shard" and boss is None):
+        if calendar is None or (item.kind == "shard" and boss is None):
             raise ShopError("The coal exchange is closed right now. Try again in a moment.")
-        coal = presents.coal.get(user_id, 0)
+        coal = calendar.coal.get(user_id, 0)
         shards = boss.state.shards.get(user_id, 0) if boss is not None else 0
         cost = quote(item, quantity, coal, set(), shards)
-        presents.coal[user_id] = coal - cost
+        calendar.coal[user_id] = coal - cost
         try:
-            if item.kind == "snowflakes":
-                flakes = item.amount * quantity
-                if common.TEST_MODE or getattr(self.bot, "pool", None) is None:
-                    self.wallet.balances[user_id] = self.wallet.balance(user_id) + flakes
-                else:
-                    async with self.bot.pool.acquire() as conn:
-                        async with conn.transaction():
-                            await store.grant(conn, user_id, "snowflakes", flakes)
-                            await presents.save(user_id, conn)
+            if common.TEST_MODE or getattr(self.bot, "pool", None) is None:
+                if item.kind == "snowflakes":
+                    self.wallet.balances[user_id] = self.wallet.balance(user_id) + item.amount * quantity
             else:
-                await presents.save(user_id)
+                async with self.bot.pool.acquire() as conn:
+                    async with conn.transaction():
+                        if await store.spend_coal(conn, user_id, cost) is None:
+                            raise ShopError(f"You have {coal} coal; that costs {cost}.")
+                        if item.kind == "snowflakes":
+                            await store.grant(conn, user_id, "snowflakes", item.amount * quantity)
+            if item.kind == "shard":
                 for _ in range(quantity):
                     boss.add_shard(user_id)
+        except ShopError:
+            calendar.coal[user_id] = calendar.coal.get(user_id, 0) + cost
+            raise
         except store.NoCharacter:
-            presents.coal[user_id] = coal
+            calendar.coal[user_id] = calendar.coal.get(user_id, 0) + cost
             raise ShopError("You need a character before you can shop.")
         except Exception:
-            presents.coal[user_id] = coal
+            calendar.coal[user_id] = calendar.coal.get(user_id, 0) + cost
             log.exception("Christmas shop: coal trade failed for %s", user_id)
             raise ShopError("That trade didn't go through, and your coal is untouched. Try again in a moment.")
         if common.TEST_MODE:
             self.wallet.log.append((user_id, item.name, quantity, f"{cost} coal"))
         log.info("Christmas shop: %s traded %s coal for %s x%s", user_id, cost, item.name, quantity)
-        return cost, presents.coal[user_id]
+        return cost, calendar.coal[user_id]
 
     async def _purchase(self, user_id: int, item: Item, quantity: int) -> tuple:
         """Charges and grants in one transaction. Returns (cost, balance after). Raises ShopError."""
@@ -201,8 +205,8 @@ class ChristmasShop(commands.Cog):
         description = (
             "Pick something from the menu, or type `$cs buy <number> [amount]`.\n"
             "Try a theme on your own card first with `$cs preview <number>`.\n"
-            "Trade coal from your present shelf for Krampus shards or snowflakes (items 11 and 12).\n"
-            "Snowflakes come from adventures, the advent calendar, the present shelf and the Krampus finale. "
+            "Trade coal from your advent presents for Krampus shards or snowflakes (items 11 and 12).\n"
+            "Snowflakes come from adventures, the advent calendar and the Krampus finale. "
             "Themes are yours to keep."
         )
         if not has_character:

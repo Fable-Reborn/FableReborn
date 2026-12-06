@@ -9,7 +9,10 @@ Rewards
 Saved progress
     christmas_calendar_claims  one row per claimed day. The primary key is (user_id, day), so a day
                                can never be claimed, or paid out, twice. Day 0 is the full-calendar bonus.
-    christmas_presents         one row per player: their shelf, cooldown, coal and counts.
+                               `extra` is the surprise that came with the gift (golden or coal).
+    christmas_coal             each player's coal, for the shop's coal exchange.
+    christmas_activity         snowflakes each player earned from other activities per day (for the daily cap).
+    christmas_devoted_claims   the bonus crate each devoted player picked after the finale (one per player).
     christmas_event_state      one row per shared module (Krampus), saved as JSON.
 """
 
@@ -49,10 +52,28 @@ TABLES = (
     );
     """,
     """
-    CREATE TABLE IF NOT EXISTS christmas_presents (
+    ALTER TABLE christmas_calendar_claims ADD COLUMN IF NOT EXISTS extra TEXT;
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS christmas_coal (
         user_id BIGINT PRIMARY KEY,
-        data JSONB NOT NULL,
+        coal INTEGER NOT NULL DEFAULT 0 CHECK (coal >= 0),
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS christmas_activity (
+        user_id BIGINT NOT NULL,
+        day DATE NOT NULL,
+        amount INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (user_id, day)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS christmas_devoted_claims (
+        user_id BIGINT PRIMARY KEY,
+        reward TEXT NOT NULL,
+        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -194,20 +215,32 @@ async def grant_all(conn, user_id: int, rewards) -> None:
 
 async def load_claims(pool) -> list:
     async with pool.acquire() as conn:
-        return await conn.fetch("SELECT user_id, day, choice FROM christmas_calendar_claims;")
+        return await conn.fetch("SELECT user_id, day, choice, extra FROM christmas_calendar_claims;")
 
 
-async def load_presents(pool) -> list:
+async def load_coal(pool) -> list:
     async with pool.acquire() as conn:
-        return await conn.fetch("SELECT user_id, data FROM christmas_presents;")
+        return await conn.fetch("SELECT user_id, coal FROM christmas_coal WHERE coal > 0;")
 
 
-async def save_presents(conn, user_id: int, data: dict) -> None:
-    await conn.execute(
-        "INSERT INTO christmas_presents (user_id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) "
-        "ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW();",
+async def add_coal(conn, user_id: int, amount: int) -> int:
+    """Adds coal (inside the caller's transaction). Returns the new balance."""
+    return await conn.fetchval(
+        "INSERT INTO christmas_coal (user_id, coal) VALUES ($1, $2) "
+        "ON CONFLICT (user_id) DO UPDATE SET coal = christmas_coal.coal + EXCLUDED.coal, updated_at = NOW() "
+        "RETURNING coal;",
         user_id,
-        json.dumps(data),
+        amount,
+    )
+
+
+async def spend_coal(conn, user_id: int, amount: int):
+    """Takes coal if the player has enough (inside the caller's transaction). Returns the new
+    balance, or None if they don't have that much."""
+    return await conn.fetchval(
+        "UPDATE christmas_coal SET coal = coal - $1, updated_at = NOW() WHERE user_id = $2 AND coal >= $1 RETURNING coal;",
+        amount,
+        user_id,
     )
 
 
@@ -227,3 +260,23 @@ async def save_state(pool, key: str, data: dict) -> None:
             key,
             json.dumps(data),
         )
+
+
+async def load_devoted_claims(pool) -> dict:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id, reward FROM christmas_devoted_claims;")
+    return {row["user_id"]: row["reward"] for row in rows}
+
+
+async def claim_devoted(conn, user_id: int, reward: str) -> bool:
+    """Records the devoted crate pick and grants it, inside the caller's transaction.
+    False if the player already picked one."""
+    done = await conn.fetchval(
+        "INSERT INTO christmas_devoted_claims (user_id, reward) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING user_id;",
+        user_id,
+        reward,
+    )
+    if done is None:
+        return False
+    await grant(conn, user_id, reward, 1)
+    return True

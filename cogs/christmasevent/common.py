@@ -7,9 +7,13 @@ PLAY_CHANNEL_ID = None
 PLAYER_ROLE_IDS: tuple = ()
 # Test mode: nothing is granted and rewards are only logged. False grants real rewards.
 TEST_MODE = False
+# The event's viewing channel: one Krampus status message (edited hourly), the finale ping and its fight.
+STATUS_CHANNEL_ID = 1578994800982630474
+# The role pinged when the finale opens. Found by name in the server; set the id to pin it down.
+PING_ROLE_NAME = "fablers"
+PING_ROLE_ID = None
 # Damage each player action adds to Krampus, before the daily cap.
-PRESENT_DAMAGE = 25
-CALENDAR_DAMAGE = 40
+CALENDAR_DAMAGE = 150  # each advent present; the only season damage (tuned so Krampus weakens ~Dec 21)
 
 from pathlib import Path
 

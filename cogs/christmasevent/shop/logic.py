@@ -24,7 +24,7 @@ class Item:
     target: str  # the profile column, or the theme key
     icon: str  # file under assets/christmas, or a theme banner key
     blurb: str = ""
-    currency: str = "snowflakes"  # or "coal", from the present shelf
+    currency: str = "snowflakes"  # or "coal", from advent presents
     amount: int = 1  # what one purchase gives (snowflakes for the snowflake trade)
 
     @property
@@ -43,7 +43,7 @@ CATALOGUE: tuple[Item, ...] = (
     Item(8, "Hearthglow", 2500, "theme", "hearthglow", "hearthglow", "Presents on a mantel by a crackling fire."),
     Item(9, "Northstar Reindeer", 2500, "theme", "northstar", "northstar", "A reindeer with starlit antlers."),
     Item(10, "Krampusnacht", 4000, "theme", "krampusnacht", "krampusnacht", "Krampus in a red winter wood."),
-    # Coal exchange: coal comes from the present shelf.
+    # Coal exchange: coal comes with some advent presents.
     Item(11, "Krampus Shard", 5, "shard", "shard", "krampus/krampus_normal.png", "+20% to finale strikes", "coal"),
     Item(12, "Snowflake Bundle", 3, "snowflakes", "snowflakes", "rewards/snowflake.png", "150 snowflakes", "coal", 150),
 )
