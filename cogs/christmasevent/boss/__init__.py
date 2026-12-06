@@ -11,11 +11,12 @@ import time
 from datetime import datetime, timezone
 
 import discord
-from discord.ext import commands
+from discord.ext import commands, tasks
 
 from utils.checks import is_gm
 
-from ..common import PLAY_CHANNEL_ID, TEST_MODE, can_play, denied_text
+from .. import common, store
+from ..common import can_play, ctx_can_play, denied_text
 from . import logic
 from .art import render_boss
 from .logic import BossError, BossState, TEAM_NAMES
@@ -80,10 +81,79 @@ class ChristmasBoss(commands.Cog):
         self.sim_day_offset = 0  # test mode: `krampus nextday` moves the clock forward one day
         self.grant_log: list = []
         self.finale_timer: asyncio.Task | None = None
+        self.finale_message: discord.Message | None = None  # the finale board, updated by `$krampus strike`
+        self.finale_channel_id: int | None = None
+        self.dirty = False  # unsaved changes; the save loop writes them every 30 seconds
+
+    # ---- saving ---------------------------------------------------------------
+    # Krampus is saved to christmas_event_state every 30 seconds when something changed, and at once
+    # when the finale starts or ends. A crash loses at most 30 seconds of season damage.
+
+    async def cog_load(self):
+        pool = getattr(self.bot, "pool", None)
+        if pool is None:
+            log.warning("Krampus: no database pool, his state is kept in memory only")
+            return
+        await store.create_tables(pool)
+        data = await store.load_state(pool, "krampus")
+        if data:
+            self.state = logic.from_dict(data["state"])
+            self.finale_channel_id = data.get("finale_channel_id")
+            log.info("Krampus: loaded (%s, %s HP, %s players)", self.state.phase, self.state.hp, len(self.state.teams))
+        self.autosave.start()
+        if self.state.phase == "final":
+            # The bot restarted mid-finale: put the timer back.
+            channel = self.bot.get_channel(self.finale_channel_id) if self.finale_channel_id else None
+            self.finale_timer = asyncio.create_task(self._finale_countdown(channel))
 
     def cog_unload(self):
         if self.finale_timer is not None:
             self.finale_timer.cancel()
+        if self.autosave.is_running():
+            self.autosave.cancel()
+        if self.dirty and getattr(self.bot, "pool", None) is not None:
+            asyncio.create_task(self.save())
+
+    async def save(self) -> None:
+        pool = getattr(self.bot, "pool", None)
+        if pool is None:
+            return
+        self.dirty = False
+        data = {"state": logic.to_dict(self.state), "finale_channel_id": self.finale_channel_id}
+        try:
+            await store.save_state(pool, "krampus", data)
+        except Exception:
+            self.dirty = True
+            log.exception("Krampus: save failed")
+
+    @tasks.loop(seconds=30)
+    async def autosave(self):
+        if self.dirty:
+            await self.save()
+
+    async def _linked_team(self, user_id: int) -> str | None:
+        """The team of this player's linked main or alt (alt_links), if they are already on one."""
+        pool = getattr(self.bot, "pool", None)
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                row = await conn.fetchrow("SELECT main, alt FROM alt_links WHERE main = $1 OR alt = $1 LIMIT 1;", user_id)
+        except Exception:
+            log.warning("Krampus: alt link lookup failed", exc_info=True)
+            return None
+        if row is None:
+            return None
+        partner = row["alt"] if row["main"] == user_id else row["main"]
+        return self.state.teams.get(partner)
+
+    async def join(self, user_id: int) -> str:
+        """Puts a player on a team if they have none: their linked account's team, else the weaker one."""
+        if user_id in self.state.teams:
+            return self.state.teams[user_id]
+        team = logic.ensure_team(self.state, user_id, await self._linked_team(user_id))
+        self.dirty = True
+        return team
 
     # ---- helpers ----------------------------------------------------------
 
@@ -110,7 +180,7 @@ class ChristmasBoss(commands.Cog):
                 value=f"{regulars} regular{'s' if regulars != 1 else ''} (players who hit him on {logic.REGULAR_DAYS}+ days)",
                 inline=False,
             )
-        if TEST_MODE:
+        if common.TEST_MODE:
             embed.set_footer(text="Test mode: nothing is granted.")
         embed.set_image(url=f"attachment://{BOARD_FILENAME}")
         png = render_boss(
@@ -168,38 +238,54 @@ class ChristmasBoss(commands.Cog):
         footer = f"Season damage is capped at {logic.DAILY_CAP} per player per day."
         if finale:
             footer = "The team with the most finale damage wins first loot."
-        if TEST_MODE:
+        if common.TEST_MODE:
             footer += " Test mode: nothing is granted."
         embed.set_footer(text=footer)
         return embed
 
-    def _grant(self, user_id: int, reward: str) -> None:
-        if TEST_MODE:
-            self.grant_log.append((user_id, reward))
-            return
-        # TODO: wire to the economy (pet, crate) before this ships.
-        log.warning("Boss grant not wired yet for %s: %s", user_id, reward)
-
-    def _grant_rewards(self) -> dict:
+    async def _grant_rewards(self) -> dict:
+        """Pays out the finale once. Players without a character are skipped."""
         rewards = logic.rewards_for(self.state)
+        if self.state.rewards_granted:
+            return rewards
+        payouts: dict[int, list] = {}
         for user_id in rewards["pet"]:
-            self._grant(user_id, "Krampus pet")
+            payouts.setdefault(user_id, []).append(logic.WINNER_REWARD)
         for user_id in rewards["devoted"]:
-            self._grant(user_id, "Devoted helper crate")
+            payouts.setdefault(user_id, []).append(logic.DEVOTED_REWARD)
         for user_id, amount in rewards["snowflakes"].items():
-            self._grant(user_id, f"{amount} snowflakes")
+            payouts.setdefault(user_id, []).append(("snowflakes", amount))
+        # Mark it paid and save first: a crash part-way must never lead to paying twice.
+        self.state.rewards_granted = True
+        await self.save()
+        pool = getattr(self.bot, "pool", None)
+        if common.TEST_MODE or pool is None:
+            for user_id, items in payouts.items():
+                self.grant_log.append((user_id, items))
+            return rewards
+        skipped = 0
+        async with pool.acquire() as conn:
+            for user_id, items in payouts.items():
+                try:
+                    async with conn.transaction():
+                        await store.grant_all(conn, user_id, items)
+                except store.NoCharacter:
+                    skipped += 1
+                except Exception:
+                    log.exception("Krampus: finale payout failed for %s: %s", user_id, items)
+        log.info("Krampus: finale paid %s players (%s skipped, no character)", len(payouts) - skipped, skipped)
         return rewards
 
     def _ending_text(self, rewards: dict, opener: str) -> str:
         winner = rewards["winner"] or "No team (tie)"
         return (
             f"{opener} **{winner}** takes first loot. "
-            f"{len(rewards['pet'])} players get the Krampus pet. "
+            f"{len(rewards['pet'])} players on the winning team get a Krampus egg. "
             f"{len(rewards['strikers'])} strikers get snowflakes. "
             f"{len(rewards['devoted'])} devoted players get a bonus crate."
         )
 
-    async def _finale_countdown(self, channel: discord.abc.Messageable) -> None:
+    async def _finale_countdown(self, channel) -> None:
         """Ends the finale when time runs out, if nobody felled him first."""
         try:
             await asyncio.sleep(max(0.0, self.state.finale_ends - time.time()))
@@ -208,7 +294,9 @@ class ChristmasBoss(commands.Cog):
         if self.state.phase != "final":
             return
         logic.end_finale(self.state)
-        rewards = self._grant_rewards()
+        rewards = await self._grant_rewards()
+        if channel is None:
+            return
         embed, file = self._embed()
         await channel.send(
             self._ending_text(rewards, "⏰ **Time is up and Krampus got away!**"),
@@ -220,19 +308,24 @@ class ChristmasBoss(commands.Cog):
     # ---- hooks for the rest of the event -----------------------------------
 
     def record_action(self, user_id: int, amount: int) -> int:
-        """Called when a player acts. Returns the damage counted for their team, 0 if none."""
+        """Called when a player acts. Returns the damage counted for their team, 0 if none.
+        Prefer `await hit_note(...)`, which also puts a new player on their linked account's team."""
         if self.state.phase not in ("ticking", "vulnerable"):
             return 0
         logic.ensure_team(self.state, user_id)
         try:
-            return logic.apply_damage(self.state, user_id, amount, self._day())
+            counted = logic.apply_damage(self.state, user_id, amount, self._day())
         except BossError:
             return 0
+        self.dirty = True
+        return counted
 
-    def hit_note(self, user_id: int, amount: int) -> str:
+    async def hit_note(self, user_id: int, amount: int) -> str:
         """Records a player action and returns the lines for their reply: a welcome on the first
         one, then the damage counted. Empty if nothing counted."""
         joining = user_id not in self.state.teams
+        if joining and self.state.phase in ("ticking", "vulnerable"):
+            await self.join(user_id)
         counted = self.record_action(user_id, amount)
         note = ""
         team = self.state.teams.get(user_id)
@@ -247,40 +340,51 @@ class ChristmasBoss(commands.Cog):
 
     def add_shard(self, user_id: int) -> int:
         """Called when a golden present holds a Krampus shard. Returns the player's shard count."""
+        self.dirty = True
         return logic.add_shard(self.state, user_id)
 
     # ---- interactions -----------------------------------------------------
 
+    async def _strike(self, user_id: int) -> tuple:
+        """One strike for `user_id`. Returns (error, damage); error is None on success."""
+        if self.state.phase == "final" and user_id not in self.state.teams:
+            # Players who never acted during the season join a team when they first strike.
+            await self.join(user_id)
+        try:
+            damage = logic.strike(self.state, user_id, time.time(), self.rng)
+        except BossError as error:
+            return str(error), 0
+        self.dirty = True
+        return None, damage
+
+    def _strike_note(self, user_id: int, damage: int) -> str:
+        bonus = logic.shard_bonus(self.state, user_id)
+        bonus_note = f" Your shards added {int(bonus * 100)}%." if bonus else ""
+        team = self.state.teams[user_id]
+        return f"You struck Krampus for **{damage}** damage for **{team}**.{bonus_note}"
+
+    async def _finished(self, channel, user) -> None:
+        """Krampus just fell: stop the timer, grant, and announce."""
+        if self.finale_timer is not None:
+            self.finale_timer.cancel()
+        rewards = await self._grant_rewards()
+        await channel.send(
+            self._ending_text(rewards, f"🎉 **Krampus is defeated!** {user.mention} landed the final blow."),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
     async def strike(self, interaction: discord.Interaction):
+        """The Strike button. It always strikes for the person who pressed it."""
         if not can_play(interaction.channel_id, interaction.user):
             return await interaction.response.send_message(denied_text(), ephemeral=True)
-        if self.state.phase == "final":
-            # Players who never acted during the season join the smaller team when they first strike.
-            logic.ensure_team(self.state, interaction.user.id)
-        try:
-            damage = logic.strike(self.state, interaction.user.id, time.time(), self.rng)
-        except BossError as error:
-            return await interaction.response.send_message(str(error), ephemeral=True)
-
-        if self.state.phase == "defeated":
-            if self.finale_timer is not None:
-                self.finale_timer.cancel()
-            rewards = self._grant_rewards()
-            embed, file = self._embed()
-            await interaction.response.edit_message(embed=embed, attachments=[file], view=BossView("defeated"))
-            await interaction.channel.send(
-                self._ending_text(rewards, f"🎉 **Krampus is defeated!** {interaction.user.mention} landed the final blow."),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-            return
+        error, damage = await self._strike(interaction.user.id)
+        if error:
+            return await interaction.response.send_message(error, ephemeral=True)
         embed, file = self._embed()
-        await interaction.response.edit_message(embed=embed, attachments=[file], view=BossView("final"))
-        bonus = logic.shard_bonus(self.state, interaction.user.id)
-        bonus_note = f" Your shards added {int(bonus * 100)}%." if bonus else ""
-        team = self.state.teams[interaction.user.id]
-        await interaction.followup.send(
-            f"You struck Krampus for **{damage}** damage for **{team}**.{bonus_note}", ephemeral=True
-        )
+        await interaction.response.edit_message(embed=embed, attachments=[file], view=BossView(self.state.phase))
+        if self.state.phase == "defeated":
+            return await self._finished(interaction.channel, interaction.user)
+        await interaction.followup.send(self._strike_note(interaction.user.id, damage), ephemeral=True)
 
     # ---- commands ---------------------------------------------------------
 
@@ -303,6 +407,25 @@ class ChristmasBoss(commands.Cog):
         damage = logic.season_damage(self.state).get(user_id, 0)
         return f"{TEAM_EMOJI[team]} **{team}** · your damage this season: **{damage:,}**"
 
+    @krampus.command(name="strike", aliases=["hit"])
+    @commands.guild_only()
+    async def krampus_strike(self, ctx):
+        """Strike Krampus during the finale. Works through `$alt` for your linked alt."""
+        if not ctx_can_play(ctx):
+            return await ctx.send(denied_text())
+        error, damage = await self._strike(ctx.author.id)
+        if error:
+            return await ctx.send(error)
+        if self.finale_message is not None:
+            try:
+                embed, file = self._embed()
+                await self.finale_message.edit(embed=embed, attachments=[file], view=BossView(self.state.phase))
+            except discord.HTTPException:
+                log.warning("Could not update the finale board after a strike", exc_info=True)
+        if self.state.phase == "defeated":
+            return await self._finished(ctx.channel, ctx.author)
+        await ctx.send(f"{ctx.author.display_name}: " + self._strike_note(ctx.author.id, damage), allowed_mentions=discord.AllowedMentions.none())
+
     @krampus.command(name="top", aliases=["leaderboard", "lb"])
     async def krampus_top(self, ctx):
         """The event leaderboard: team totals, top damage dealers, and the present hunters."""
@@ -317,6 +440,7 @@ class ChristmasBoss(commands.Cog):
         if self.state.phase in ("final", "defeated"):
             return await ctx.send("The finale has started, so teams cannot change.")
         drafted = logic.assign(self.state, [member.id for member in members])
+        self.dirty = True
         lines = [f"{member.display_name} → {drafted[member.id]}" for member in members]
         await ctx.send("Teams assigned:\n" + "\n".join(lines)[:1800], allowed_mentions=discord.AllowedMentions.none())
 
@@ -326,9 +450,10 @@ class ChristmasBoss(commands.Cog):
         """[GM] Add damage from a player, up to their daily cap. Unassigned players join the smaller team."""
         if self.state.phase not in ("ticking", "vulnerable"):
             return await ctx.send("Season damage is closed. During the finale, players strike instead.")
-        team = logic.ensure_team(self.state, member.id)
+        team = await self.join(member.id)
         try:
             counted = logic.apply_damage(self.state, member.id, amount, self._day())
+            self.dirty = True
         except BossError as error:
             return await ctx.send(str(error))
         note = "" if counted == amount else f" (capped: {amount} asked, {counted} counted)"
@@ -341,15 +466,15 @@ class ChristmasBoss(commands.Cog):
     @krampus.command(name="finale")
     @is_gm()
     async def krampus_finale(self, ctx):
-        """[GM] Start the final fight in the event channel. Only works once Krampus is vulnerable."""
-        if ctx.channel.id != PLAY_CHANNEL_ID:
-            return await ctx.send(f"Start the finale in <#{PLAY_CHANNEL_ID}>, where players can strike.")
+        """[GM] Start the final fight in this channel. Only works once Krampus is vulnerable."""
         try:
             logic.start_finale(self.state, time.time())
         except BossError as error:
             return await ctx.send(str(error))
+        self.finale_channel_id = ctx.channel.id
+        await self.save()
         embed, file = self._embed()
-        await ctx.send(embed=embed, file=file, view=BossView("final"))
+        self.finale_message = await ctx.send(embed=embed, file=file, view=BossView("final"))
         self.finale_timer = asyncio.create_task(self._finale_countdown(ctx.channel))
 
     @krampus.command(name="rewards")
@@ -371,7 +496,7 @@ class ChristmasBoss(commands.Cog):
     @is_gm()
     async def krampus_nextday(self, ctx):
         """[GM test] Move the clock forward one day so the daily cap resets."""
-        if not TEST_MODE:
+        if not common.TEST_MODE:
             return await ctx.send("Only available in test mode.")
         self.sim_day_offset += 1
         await ctx.send("Test clock moved forward. Daily caps are fresh.")
@@ -380,22 +505,24 @@ class ChristmasBoss(commands.Cog):
     @is_gm()
     async def krampus_weaken(self, ctx):
         """[GM test] Drop Krampus straight to his weak point so the finale can be tested."""
-        if not TEST_MODE:
+        if not common.TEST_MODE:
             return await ctx.send("Only available in test mode.")
         if self.state.phase != "ticking":
             return await ctx.send("Krampus is already past the season phase.")
         logic.weaken(self.state)
+        self.dirty = True
         await ctx.send(f"Krampus is worn down to {self.state.hp:,} HP and vulnerable. Run `krampus finale` to start the fight.")
 
     @krampus.command(name="reset")
     @is_gm()
     async def krampus_reset(self, ctx):
         """[GM test] Start Krampus over. Clears all damage, teams, shards, and the test grant log."""
-        if not TEST_MODE:
+        if not common.TEST_MODE:
             return await ctx.send("Only available in test mode.")
         if self.finale_timer is not None:
             self.finale_timer.cancel()
         self.state = BossState()
+        self.dirty = True
         self.sim_day_offset = 0
         self.grant_log.clear()
         await ctx.send("Krampus is reset to full health.")

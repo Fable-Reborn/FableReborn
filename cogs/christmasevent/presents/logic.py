@@ -18,10 +18,14 @@ RED_REWARDS = (
     ("ornament", "A glass ornament", "A keepsake for the shelf. It catches the light.", 25),
     ("crate", "A festive crate", "Tied with red ribbon. Open it from your inventory.", 10),
 )
+# Half of golden presents hold a shard, half a top crate: Fortune, Divine or Legendary, a third each.
 GOLD_REWARDS = (
-    ("gold_crate", "A golden crate", "It hums. Worth more than the rest of the grid.", 50),
-    ("krampus_shard", "A Krampus shard", "Each shard adds 20% to your strikes in the Krampus finale, up to 60%.", 50),
+    ("gold_fortune", "A golden Fortune crate", "It hums. Worth more than the rest of the grid.", 1),
+    ("gold_divine", "A golden Divine crate", "It glows from the inside. A rare find.", 1),
+    ("gold_legendary", "A golden Legendary crate", "Heavy, and warm to the touch.", 1),
+    ("krampus_shard", "A Krampus shard", "Each shard adds 20% to your strikes in the Krampus finale, up to 60%.", 3),
 )
+GOLD_CRATES = ("gold_fortune", "gold_divine", "gold_legendary")
 
 
 @dataclass(frozen=True)

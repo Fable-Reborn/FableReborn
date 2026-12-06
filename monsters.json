@@ -1751,6 +1751,15 @@
             "ispublic": true,
             "frontier_only": true,
             "frontier_region_id": "fractured_verge"
+        },
+        {
+            "name": "Krampus, The Yuletide Terror [Event]",
+            "hp": 1800,
+            "attack": 1900,
+            "defense": 1450,
+            "element": "Dark",
+            "url": "https://raw.githubusercontent.com/Fable-Reborn/FableReborn/main/assets/christmas/krampus/krampus_pet.png",
+            "ispublic": false
         }
     ],
     "11": [

@@ -13,8 +13,8 @@ from discord.ext import commands
 
 from utils.checks import is_gm
 
-from .. import common
-from ..common import CALENDAR_DAMAGE, can_play, denied_text, icon_file, reward_line
+from .. import common, store
+from ..common import CALENDAR_DAMAGE, acting_ids, ctx_can_play, denied_text, icon_file, owner_check, reward_line
 from ..shelf import render_shelf
 from . import logic
 from .logic import DAYS, DAY_COUNT, CalendarError
@@ -57,12 +57,28 @@ class ChoiceButton(discord.ui.Button):
         cog = interaction.client.get_cog("ChristmasCalendar")
         if cog is None:
             return await interaction.response.send_message("The calendar is closed.", ephemeral=True)
-        await cog.claim_choice(interaction, self.day, self.index)
+        await cog.claim_choice(interaction, self.day, self.index, self.view.owner_id)
 
 
-class ChoiceView(discord.ui.View):
-    def __init__(self, day: int):
+class OwnedView(discord.ui.View):
+    """A personal board: it acts for `owner_id`, and only the accounts in `allowed` can press it."""
+
+    def __init__(self, owner_id: int, allowed: frozenset):
         super().__init__(timeout=600)
+        self.owner_id = owner_id
+        self.allowed = allowed
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        problem = owner_check(interaction, self.allowed, "calendar", "$cal")
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True)
+            return False
+        return True
+
+
+class ChoiceView(OwnedView):
+    def __init__(self, day: int, owner_id: int, allowed: frozenset):
+        super().__init__(owner_id, allowed)
         for index, option in enumerate(DAYS[day]):
             self.add_item(ChoiceButton(day, index, option.label))
 
@@ -92,26 +108,40 @@ class OpenNextButton(discord.ui.Button):
         cog = interaction.client.get_cog("ChristmasCalendar")
         if cog is None:
             return await interaction.response.send_message("The calendar is closed.", ephemeral=True)
-        await cog.open_next(interaction)
+        await cog.open_next(interaction, self.view.owner_id, self.view.allowed)
 
 
-class CalendarView(discord.ui.View):
-    def __init__(self, label: str, nothing_to_open: bool):
-        super().__init__(timeout=600)
+class CalendarView(OwnedView):
+    def __init__(self, label: str, nothing_to_open: bool, owner_id: int, allowed: frozenset):
+        super().__init__(owner_id, allowed)
         self.add_item(OpenNextButton(label, disabled=nothing_to_open))
 
 
 class ChristmasCalendar(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        # user_id -> {day: option index}. In memory only.
+        # user_id -> {day: option index}. Loaded from christmas_calendar_claims, which is the record.
         self.claims: dict[int, dict[int, int]] = {}
         # Test mode only: the day the calendar pretends it is. None uses the real date.
         self.sim_day: Optional[int] = None
         # Test mode only: what would have been granted. Nothing is really granted.
         self.grant_log: list = []
-        # Players who already received the full-calendar bonus. In memory only.
+        # Players who already received the full-calendar bonus (saved as day 0).
         self.bonus_given: set[int] = set()
+
+    async def cog_load(self):
+        """Loads every saved claim, so a restart never forgets a day or pays it out twice."""
+        pool = getattr(self.bot, "pool", None)
+        if pool is None:
+            log.warning("Christmas calendar: no database pool, claims are kept in memory only")
+            return
+        await store.create_tables(pool)
+        for row in await store.load_claims(pool):
+            if row["day"] == 0:
+                self.bonus_given.add(row["user_id"])
+            else:
+                self.claims.setdefault(row["user_id"], {})[row["day"]] = row["choice"]
+        log.info("Christmas calendar: loaded claims for %s players", len(self.claims))
 
     # ---- state -------------------------------------------------------------
 
@@ -125,7 +155,9 @@ class ChristmasCalendar(commands.Cog):
         claimed = set(self.claims.get(user_id, {}))
         return today, claimed
 
-    def _board(self, user_id: int):
+    def _board(self, user_id: int, allowed: frozenset | None = None):
+        """The player's shelf. `allowed` is who may press it; by default only the player."""
+        allowed = allowed or frozenset({user_id})
         today, claimed = self._snapshot(user_id)
         picks = self.claims.get(user_id, {})
         open_now = logic.claimable_days(today, claimed)
@@ -169,23 +201,66 @@ class ChristmasCalendar(commands.Cog):
             cells.append(cell)
         header = f"Advent: Day {today} of {DAY_COUNT}"
         file = discord.File(io.BytesIO(render_shelf(cells, header, tags=True)), filename=BOARD_FILENAME)
-        return embed, file, CalendarView(button_label(open_now, today, seconds), nothing_to_open=not open_now)
+        view = CalendarView(button_label(open_now, today, seconds), not open_now, user_id, allowed)
+        return embed, file, view
 
-    def _grant(self, user_id: int, rewards) -> str:
+    async def _record_claim(self, user_id: int, day: int, index: int, *, source: str = "player", check: bool = True):
+        """Claims a day and grants it. Returns (rewards, bonus rewards or None).
+
+        Live, the claim row and the rewards are written in one transaction, and the row's primary key
+        stops a second claim of the same day, even from a double press. `check=False` skips the
+        "is this day open" rule, for GM gifts. Raises CalendarError, or store.NoCharacter.
+        """
+        if day not in DAYS:
+            raise CalendarError("That day is not on the calendar.")
+        options = DAYS[day]
+        if not 0 <= index < len(options):
+            raise CalendarError("Pick one of the options on that day.")
+        user_claims = self.claims.get(user_id, {})
+        if day in user_claims:
+            raise CalendarError(f"Day {day} is already opened.")
+        if check and day not in logic.claimable_days(self._today(), set(user_claims)):
+            raise CalendarError(f"Day {day} is not open yet.")
+        rewards = options[index].rewards
+        bonus = logic.COMPLETION_BONUS.rewards if logic.bonus_due(set(user_claims) | {day}, user_id in self.bonus_given) else None
         if common.TEST_MODE:
             self.grant_log.append((user_id, rewards))
-            return "🧪 Test mode: nothing was granted."
-        # TODO: wire to the economy (snowflakes, pet XP potions, crates) before this ships.
-        log.warning("Calendar grant not wired yet for %s: %s", user_id, rewards)
-        return ""
+            if bonus:
+                self.grant_log.append((user_id, bonus))
+        else:
+            async with self.bot.pool.acquire() as conn:
+                async with conn.transaction():
+                    saved = await conn.fetchval(
+                        "INSERT INTO christmas_calendar_claims (user_id, day, choice, source) VALUES ($1, $2, $3, $4) "
+                        "ON CONFLICT (user_id, day) DO NOTHING RETURNING day;",
+                        user_id, day, index, source,
+                    )
+                    if saved is None:
+                        raise CalendarError(f"Day {day} is already opened.")
+                    await store.grant_all(conn, user_id, rewards)
+                    if bonus:
+                        got_bonus = await conn.fetchval(
+                            "INSERT INTO christmas_calendar_claims (user_id, day, choice, source) VALUES ($1, 0, 0, $2) "
+                            "ON CONFLICT (user_id, day) DO NOTHING RETURNING day;",
+                            user_id, source,
+                        )
+                        if got_bonus is None:
+                            bonus = None
+                        else:
+                            await store.grant_all(conn, user_id, bonus)
+            log.info("Christmas calendar: %s claimed day %s option %s (%s)", user_id, day, index, source)
+        self.claims.setdefault(user_id, {})[day] = index
+        if bonus:
+            self.bonus_given.add(user_id)
+        return rewards, bonus
 
     # ---- interactions -----------------------------------------------------
 
-    async def open_next(self, interaction: discord.Interaction):
-        if not can_play(interaction.channel_id, interaction.user):
-            return await interaction.response.send_message(denied_text(), ephemeral=True)
-        user_id = interaction.user.id
-        today, claimed = self._snapshot(user_id)
+    # The views check who pressed (owner_check). These act for the board's owner, who may be an
+    # alt played by their main through `$alt`.
+
+    async def open_next(self, interaction: discord.Interaction, owner_id: int, allowed: frozenset):
+        today, claimed = self._snapshot(owner_id)
         open_now = logic.claimable_days(today, claimed)
         if not open_now:
             return await interaction.response.send_message("Nothing to open right now.", ephemeral=True)
@@ -193,39 +268,43 @@ class ChristmasCalendar(commands.Cog):
         if len(DAYS[day]) > 1:
             return await interaction.response.send_message(
                 f"Day {day} has two gifts. Pick one. You can only take one.",
-                view=ChoiceView(day),
+                view=ChoiceView(day, owner_id, allowed),
                 ephemeral=True,
             )
-        await self._claim_and_reply(interaction, user_id, day, 0, from_board=True)
+        await self._claim_and_reply(interaction, owner_id, day, 0, from_board=True, allowed=allowed)
 
-    async def claim_choice(self, interaction: discord.Interaction, day: int, index: int):
-        if not can_play(interaction.channel_id, interaction.user):
-            return await interaction.response.send_message(denied_text(), ephemeral=True)
-        await self._claim_and_reply(interaction, interaction.user.id, day, index, from_board=False)
+    async def claim_choice(self, interaction: discord.Interaction, day: int, index: int, owner_id: int):
+        await self._claim_and_reply(interaction, owner_id, day, index, from_board=False)
 
-    async def _claim_and_reply(self, interaction: discord.Interaction, user_id: int, day: int, index: int, from_board: bool):
+    async def _claim_and_reply(
+        self,
+        interaction: discord.Interaction,
+        user_id: int,
+        day: int,
+        index: int,
+        from_board: bool,
+        allowed: frozenset | None = None,
+    ):
         """Claims a day. From the board, the board refreshes and the gift arrives as a new message.
         From a two-option prompt, the prompt turns into the gift so it cannot be clicked twice."""
-        today = self._today()
         try:
-            rewards = logic.claim(self.claims, user_id, day, today, index)
+            rewards, bonus = await self._record_claim(user_id, day, index)
         except CalendarError as error:
             return await interaction.response.send_message(str(error), ephemeral=True)
-        note = self._grant(user_id, rewards)
+        except store.NoCharacter:
+            return await interaction.response.send_message(store.NO_CHARACTER, ephemeral=True)
+        note = "🧪 Test mode: nothing was granted." if common.TEST_MODE else ""
 
         boss_note = ""
         boss = self.bot.get_cog("ChristmasBoss")
         if boss is not None:
-            boss_note = boss.hit_note(user_id, CALENDAR_DAMAGE)
+            boss_note = await boss.hit_note(user_id, CALENDAR_DAMAGE)
 
         lines = "\n".join(reward_line(kind, amount) for kind, amount in rewards)
         bonus_note = ""
-        if logic.bonus_due(set(self.claims.get(user_id, {})), user_id in self.bonus_given):
-            self.bonus_given.add(user_id)
-            bonus = logic.COMPLETION_BONUS
-            self._grant(user_id, bonus.rewards)
-            bonus_lines = "\n".join(reward_line(kind, amount) for kind, amount in bonus.rewards)
-            bonus_note = f"\n\n🏅 **{bonus.label}!** You opened every gift on the shelf.\n{bonus_lines}"
+        if bonus:
+            bonus_lines = "\n".join(reward_line(kind, amount) for kind, amount in bonus)
+            bonus_note = f"\n\n🏅 **{logic.COMPLETION_BONUS.label}!** You opened every gift on the shelf.\n{bonus_lines}"
         embed = discord.Embed(
             title=f"🎁 Day {day} opened",
             description=f"**{DAYS[day][index].label}**\n{lines}{boss_note}{bonus_note}" + (f"\n\n{note}" if note else ""),
@@ -237,7 +316,7 @@ class ChristmasCalendar(commands.Cog):
             embed.set_thumbnail(url=f"attachment://{icon[1]}")
             files.append(discord.File(icon[0], filename=icon[1]))
         if from_board:
-            board_embed, board_file, board_view = self._board(user_id)
+            board_embed, board_file, board_view = self._board(user_id, allowed)
             await interaction.response.edit_message(embed=board_embed, attachments=[board_file], view=board_view)
             await interaction.followup.send(embed=embed, files=files, ephemeral=True)
         else:
@@ -248,9 +327,10 @@ class ChristmasCalendar(commands.Cog):
     @commands.hybrid_command(name="calendar", aliases=["cal", "advent"], description="Open your advent calendar")
     async def calendar(self, ctx):
         """Open your advent calendar. Each present is the same for everyone."""
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text(), ephemeral=True)
-        embed, file, view = self._board(ctx.author.id)
+        # Prefix commands cannot be ephemeral, so the board is public; only its owner can press it.
+        embed, file, view = self._board(ctx.author.id, acting_ids(ctx))
         await ctx.send(embed=embed, file=file, view=view, ephemeral=True)
 
     @commands.hybrid_command(name="calendarreset", description="[Test] Reset your own calendar claims")
@@ -258,7 +338,7 @@ class ChristmasCalendar(commands.Cog):
         """[Test] Clear your own claims so you can open the calendar again."""
         if not common.TEST_MODE:
             return await ctx.send("Resets are only for test mode.", ephemeral=True)
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text(), ephemeral=True)
         logic.reset_user(self.claims, ctx.author.id)
         self.bonus_given.discard(ctx.author.id)

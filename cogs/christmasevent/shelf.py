@@ -35,7 +35,14 @@ PLANK_THICKNESS = 22
 # about 25px from the back edge to the lit front lip, so 16 puts presents well onto the shelf.
 PRESENT_SINK = 16
 # Contents names used by the presents and calendar cogs, mapped to the asset names.
-CONTENT_ALIASES = {"snowflakes": "snow", "gold_crate": "gold", "krampus_shard": "gold"}
+CONTENT_ALIASES = {
+    "snowflakes": "snow",
+    "gold_crate": "gold",
+    "gold_fortune": "gold",
+    "gold_divine": "gold",
+    "gold_legendary": "gold",
+    "krampus_shard": "gold",
+}
 INK = (248, 242, 230)
 
 RED = (184, 28, 38)

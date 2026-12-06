@@ -15,6 +15,7 @@ ART = ROOT / "assets" / "christmas"
 THEME_ART = ROOT / "assets" / "profile_themes"
 
 WIDTH = 900
+COAL_H = 76  # coal exchange card height
 HEADER = 118
 CARD_W, CARD_H = 200, 150
 THEME_W, THEME_H = 272, 196
@@ -126,14 +127,17 @@ def _section(draw: ImageDraw.ImageDraw, y: int, title: str):
     draw.line((WIDTH // 2 + half, y, WIDTH - 60, y), fill=WOOD_EDGE + (255,), width=2)
 
 
-def render_shop(balance: int, owned_themes: set, player: str, test_mode: bool) -> bytes:
+def render_shop(balance: int, owned_themes: set, player: str, test_mode: bool, coal: int = 0) -> bytes:
     supplies = [item for item in CATALOGUE if item.kind == "column"]
     themes = [item for item in CATALOGUE if item.kind == "theme"]
+    trades = [item for item in CATALOGUE if item.currency == "coal"]
     rows = (len(supplies) + 3) // 4
     supplies_top = HEADER + 46
     themes_title = supplies_top + rows * (CARD_H + 16) + 22
     themes_top = themes_title + 34
-    footer_top = themes_top + THEME_H + 22
+    coal_title = themes_top + THEME_H + 22
+    coal_top = coal_title + 34
+    footer_top = coal_top + (COAL_H + 22 if trades else 0)
     height = footer_top + 64
 
     image = _backdrop(height)
@@ -183,10 +187,25 @@ def render_shop(balance: int, owned_themes: set, player: str, test_mode: bool) -
         else:
             _price(draw, image, x + THEME_W // 2, y + 174, item.price)
 
+    # Coal exchange: wide cards, coal price on the right.
+    if trades:
+        _section(draw, coal_title, "Coal Exchange")
+        width = (WIDTH - 120 - 16 * (len(trades) - 1)) // len(trades)
+        for index, item in enumerate(trades):
+            x = 60 + index * (width + 16)
+            _panel(image, (x, coal_top, x + width, coal_top + COAL_H), outline=(150, 150, 160))
+            draw = ImageDraw.Draw(image)
+            icon = _icon(item.icon, 52)
+            if icon is not None:
+                image.alpha_composite(icon, (x + 14, coal_top + (COAL_H - icon.height) // 2))
+            draw.text((x + 76, coal_top + 24), f"{item.number}. {item.name}", font=font("bold", 18), fill=INK, anchor="lm")
+            draw.text((x + 76, coal_top + 50), item.blurb, font=font("text", 14), fill=MUTED, anchor="lm")
+            draw.text((x + width - 16, coal_top + COAL_H // 2), f"{item.price} coal", font=font("bold", 20), fill=(205, 205, 215), anchor="rm")
+
     # Footer: the player's balance.
     _panel(image, (60, footer_top, WIDTH - 60, footer_top + 48), radius=14)
     draw = ImageDraw.Draw(image)
-    label = f"{player}: {balance:,} snowflakes" + ("  (test wallet)" if test_mode else "")
+    label = f"{player}: {balance:,} snowflakes · {coal} coal" + ("  (test wallet)" if test_mode else "")
     flake = _snowflake()
     label_font = font("bold", 20)
     width = draw.textlength(label, font=label_font) + (32 if flake else 0)

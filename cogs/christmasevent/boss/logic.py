@@ -11,6 +11,8 @@ His health bar is the finale health (the part under the weak point) plus the sea
 
 from dataclasses import dataclass, field
 
+from ..common import KRAMPUS_EGG
+
 TEAM_NAMES = ("Snow Elves", "Gingerbread Guard")
 # Days with at least one hit before a player counts toward Krampus's health.
 REGULAR_DAYS = 3
@@ -61,6 +63,7 @@ class BossState:
     last_strike: dict = field(default_factory=dict)  # user_id -> timestamp
     shards: dict = field(default_factory=dict)  # user_id -> Krampus shards found in presents
     finale_ends: float = 0.0  # timestamp the finale runs out
+    rewards_granted: bool = False  # set once the finale has paid out, so it can never pay twice
     days_active: dict = field(default_factory=dict)  # user_id -> days with at least one hit
     regular_count: int = 0  # players with REGULAR_DAYS or more active days
     # Sum over players of min(active days, REGULAR_DAYS). Divided by REGULAR_DAYS it is how many
@@ -98,15 +101,20 @@ def team_strength(state: BossState) -> dict:
     return {name: tuple(values) for name, values in strength.items()}
 
 
-def ensure_team(state: BossState, user_id: int) -> str:
-    """Puts a player on the weaker team if they are not on one yet. Returns their team.
+def ensure_team(state: BossState, user_id: int, linked_team: str | None = None) -> str:
+    """Puts a player on a team if they are not on one yet. Returns their team.
 
-    Weaker means less activity (see team_strength); a tie goes to the team with fewer players.
+    `linked_team` is the team of their linked main or alt: they always join it, so a main and their
+    alt play on the same side. Otherwise they join the weaker team: less activity (see
+    team_strength), and a tie goes to the team with fewer players.
     """
     if user_id in state.teams:
         return state.teams[user_id]
-    strength = team_strength(state)
-    team = min(TEAM_NAMES, key=lambda name: strength[name])
+    if linked_team in TEAM_NAMES:
+        team = linked_team
+    else:
+        strength = team_strength(state)
+        team = min(TEAM_NAMES, key=lambda name: strength[name])
     state.teams[user_id] = team
     state.team_damage.setdefault(team, 0)
     return team
@@ -286,3 +294,38 @@ def season_damage(state: BossState) -> dict:
 def ranking(scores: dict) -> list:
     """[(user_id, score), ...] highest first. Ties keep a stable order by user id."""
     return sorted(((user, score) for user, score in scores.items() if score > 0), key=lambda pair: (-pair[1], pair[0]))
+
+
+# Real rewards when the finale ends: the winning team gets a Krampus egg (the pet is in monsters.json).
+WINNER_REWARD = (KRAMPUS_EGG, 1)
+DEVOTED_REWARD = ("crate:legendary", 1)
+
+
+# ---- saving -------------------------------------------------------------------------
+# JSON keys must be strings, so user ids become strings and (user, day) becomes "user:day".
+# Strike cooldowns are not saved: they only last 30 seconds.
+
+_ID_MAPS = ("teams", "capped_days", "player_final_damage", "shards", "days_active")
+_PLAIN = ("hp", "max_hp", "weak_hp", "phase", "finale_ends", "regular_count", "regular_units", "rewards_granted",
+          "team_damage", "final_damage")
+
+
+def to_dict(state: BossState) -> dict:
+    data = {name: getattr(state, name) for name in _PLAIN}
+    for name in _ID_MAPS:
+        data[name] = {str(user): value for user, value in getattr(state, name).items()}
+    data["day_damage"] = {f"{user}:{day}": amount for (user, day), amount in state.day_damage.items()}
+    return data
+
+
+def from_dict(data: dict) -> BossState:
+    state = BossState()
+    for name in _PLAIN:
+        if name in data:
+            setattr(state, name, data[name])
+    for name in _ID_MAPS:
+        setattr(state, name, {int(user): value for user, value in data.get(name, {}).items()})
+    state.day_damage = {
+        (int(key.split(":")[0]), int(key.split(":")[1])): amount for key, amount in data.get("day_damage", {}).items()
+    }
+    return state

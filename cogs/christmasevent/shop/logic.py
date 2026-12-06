@@ -20,14 +20,16 @@ class Item:
     number: int
     name: str
     price: int
-    kind: str  # "column" (adds to a profile column) or "theme"
+    kind: str  # "column" (adds to a profile column), "theme", or a coal trade: "shard" / "snowflakes"
     target: str  # the profile column, or the theme key
     icon: str  # file under assets/christmas, or a theme banner key
     blurb: str = ""
+    currency: str = "snowflakes"  # or "coal", from the present shelf
+    amount: int = 1  # what one purchase gives (snowflakes for the snowflake trade)
 
     @property
     def stackable(self) -> bool:
-        return self.kind == "column"
+        return self.kind != "theme"
 
 
 CATALOGUE: tuple[Item, ...] = (
@@ -41,7 +43,12 @@ CATALOGUE: tuple[Item, ...] = (
     Item(8, "Hearthglow", 2500, "theme", "hearthglow", "hearthglow", "Presents on a mantel by a crackling fire."),
     Item(9, "Northstar Reindeer", 2500, "theme", "northstar", "northstar", "A reindeer with starlit antlers."),
     Item(10, "Krampusnacht", 4000, "theme", "krampusnacht", "krampusnacht", "Krampus in a red winter wood."),
+    # Coal exchange: coal comes from the present shelf.
+    Item(11, "Krampus Shard", 5, "shard", "shard", "krampus/krampus_normal.png", "+20% to finale strikes", "coal"),
+    Item(12, "Snowflake Bundle", 3, "snowflakes", "snowflakes", "rewards/snowflake.png", "150 snowflakes", "coal", 150),
 )
+# Most shards worth holding: past this they add nothing (see boss.logic.SHARD_BONUS_CAP).
+SHARD_LIMIT = 3
 BY_NUMBER = {item.number: item for item in CATALOGUE}
 THEME_ITEMS = tuple(item for item in CATALOGUE if item.kind == "theme")
 
@@ -62,8 +69,9 @@ def theme_item(choice: str):
     return None
 
 
-def quote(item: Item, quantity: int, balance: int, owned_themes: set) -> int:
-    """Checks a purchase and returns its total cost. Raises ShopError with a message for the player."""
+def quote(item: Item, quantity: int, balance: int, owned_themes: set, shards: int = 0) -> int:
+    """Checks a purchase and returns its total cost. Raises ShopError with a message for the player.
+    `balance` is in the item's currency: snowflakes, or coal for the coal exchange."""
     if quantity < 1:
         raise ShopError("Buy at least one.")
     if not item.stackable and quantity != 1:
@@ -72,9 +80,14 @@ def quote(item: Item, quantity: int, balance: int, owned_themes: set) -> int:
         raise ShopError(f"You can buy up to {MAX_QUANTITY} at a time.")
     if item.kind == "theme" and item.target in owned_themes:
         raise ShopError(f"You already own {item.name}. Equip it with `$prpg theme {item.target}`.")
+    if item.kind == "shard" and shards + quantity > SHARD_LIMIT:
+        room = max(0, SHARD_LIMIT - shards)
+        if room == 0:
+            raise ShopError(f"You already hold {shards} Krampus shards, the most that help (+60%).")
+        raise ShopError(f"You hold {shards} shards. Only {room} more will help, so buy {room} at most.")
     total = item.price * quantity
     if balance < total:
-        raise ShopError(f"{item.name} x{quantity} costs {total:,} snowflakes. You have {balance:,}.")
+        raise ShopError(f"{item.name} x{quantity} costs {total:,} {item.currency}. You have {balance:,}.")
     return total
 
 

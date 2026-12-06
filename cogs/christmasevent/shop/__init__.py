@@ -13,8 +13,8 @@ from discord.ext import commands
 
 from utils.checks import is_gm
 
-from .. import common
-from ..common import can_play, denied_text
+from .. import common, store
+from ..common import acting_ids, ctx_can_play, denied_text, owner_check
 from .art import render_shop
 from .logic import CATALOGUE, TEST_WALLET, THEME_ITEMS, Item, ShopError, TestWallet, find, quote, theme_item
 
@@ -30,9 +30,10 @@ class ShopSelect(discord.ui.Select):
         options = [
             discord.SelectOption(
                 label=f"{item.number}. {item.name}",
-                description=f"{item.price:,} snowflakes" + (" · profile theme" if item.kind == "theme" else ""),
+                description=f"{item.price:,} {item.currency}"
+                + (" · profile theme" if item.kind == "theme" else f" · {item.blurb}" if item.currency == "coal" else ""),
                 value=str(item.number),
-                emoji="🎨" if item.kind == "theme" else "🎁",
+                emoji="🎨" if item.kind == "theme" else "🪨" if item.currency == "coal" else "🎁",
             )
             for item in CATALOGUE
         ]
@@ -42,14 +43,26 @@ class ShopSelect(discord.ui.Select):
         cog = interaction.client.get_cog("ChristmasShop")
         if cog is None:
             return await interaction.response.send_message("The Christmas shop is closed.", ephemeral=True)
-        await cog.buy_from_menu(interaction, int(self.values[0]), self.view.owner_id)
+        await cog.buy_from_menu(interaction, int(self.values[0]), self.view)
 
 
 class ShopView(discord.ui.View):
-    def __init__(self, owner_id: int):
+    """A player's shop. Purchases are for `owner` (who may be an alt played through `$alt`), and only
+    the owner, or the main who opened it for them, can use the menu."""
+
+    def __init__(self, owner: discord.abc.User, allowed: frozenset):
         super().__init__(timeout=600)
-        self.owner_id = owner_id
+        self.owner = owner
+        self.owner_id = owner.id
+        self.allowed = allowed
         self.add_item(ShopSelect())
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        problem = owner_check(interaction, self.allowed, "shop", "$cs")
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True)
+            return False
+        return True
 
 
 class ChristmasShop(commands.Cog):
@@ -65,9 +78,10 @@ class ChristmasShop(commands.Cog):
             return self.wallet.balance(user_id), set(self.wallet.owned(user_id)), True
         theme_keys = [item.target for item in CATALOGUE if item.kind == "theme"]
         async with self.bot.pool.acquire() as conn:
-            balance = await conn.fetchval('SELECT snowflakes FROM profile WHERE "user" = $1;', user_id)
-            if balance is None:
+            row = await conn.fetchrow('SELECT COALESCE(snowflakes, 0) AS snowflakes FROM profile WHERE "user" = $1;', user_id)
+            if row is None:
                 return 0, set(), False
+            balance = row["snowflakes"]
             rows = await conn.fetch(
                 "SELECT theme_key FROM profile_theme_unlocks WHERE user_id = $1 AND theme_key = ANY($2::text[]);",
                 user_id,
@@ -75,16 +89,63 @@ class ChristmasShop(commands.Cog):
             )
         return int(balance or 0), {row["theme_key"] for row in rows}, True
 
+    def _coal(self, user_id: int) -> int:
+        presents = self.bot.get_cog("ChristmasPresents")
+        return presents.coal.get(user_id, 0) if presents is not None else 0
+
+    async def _coal_trade(self, user_id: int, item: Item, quantity: int) -> tuple:
+        """Trades present-shelf coal. Returns (coal spent, coal left). Raises ShopError.
+
+        The coal is taken before anything waits, so a double press cannot spend the same coal twice,
+        and it is given back if the trade fails.
+        """
+        presents = self.bot.get_cog("ChristmasPresents")
+        boss = self.bot.get_cog("ChristmasBoss")
+        if presents is None or (item.kind == "shard" and boss is None):
+            raise ShopError("The coal exchange is closed right now. Try again in a moment.")
+        coal = presents.coal.get(user_id, 0)
+        shards = boss.state.shards.get(user_id, 0) if boss is not None else 0
+        cost = quote(item, quantity, coal, set(), shards)
+        presents.coal[user_id] = coal - cost
+        try:
+            if item.kind == "snowflakes":
+                flakes = item.amount * quantity
+                if common.TEST_MODE or getattr(self.bot, "pool", None) is None:
+                    self.wallet.balances[user_id] = self.wallet.balance(user_id) + flakes
+                else:
+                    async with self.bot.pool.acquire() as conn:
+                        async with conn.transaction():
+                            await store.grant(conn, user_id, "snowflakes", flakes)
+                            await presents.save(user_id, conn)
+            else:
+                await presents.save(user_id)
+                for _ in range(quantity):
+                    boss.add_shard(user_id)
+        except store.NoCharacter:
+            presents.coal[user_id] = coal
+            raise ShopError("You need a character before you can shop.")
+        except Exception:
+            presents.coal[user_id] = coal
+            log.exception("Christmas shop: coal trade failed for %s", user_id)
+            raise ShopError("That trade didn't go through, and your coal is untouched. Try again in a moment.")
+        if common.TEST_MODE:
+            self.wallet.log.append((user_id, item.name, quantity, f"{cost} coal"))
+        log.info("Christmas shop: %s traded %s coal for %s x%s", user_id, cost, item.name, quantity)
+        return cost, presents.coal[user_id]
+
     async def _purchase(self, user_id: int, item: Item, quantity: int) -> tuple:
         """Charges and grants in one transaction. Returns (cost, balance after). Raises ShopError."""
+        if item.currency == "coal":
+            return await self._coal_trade(user_id, item, quantity)
         if common.TEST_MODE:
             cost = self.wallet.buy(user_id, item, quantity)
             return cost, self.wallet.balance(user_id)
         async with self.bot.pool.acquire() as conn:
             async with conn.transaction():
-                balance = await conn.fetchval('SELECT snowflakes FROM profile WHERE "user" = $1 FOR UPDATE;', user_id)
-                if balance is None:
+                row = await conn.fetchrow('SELECT COALESCE(snowflakes, 0) AS snowflakes FROM profile WHERE "user" = $1 FOR UPDATE;', user_id)
+                if row is None:
                     raise ShopError("You need a character before you can shop.")
+                balance = row["snowflakes"]
                 owned = set()
                 if item.kind == "theme":
                     from cogs.profile.themes import THEMES
@@ -100,7 +161,7 @@ class ChristmasShop(commands.Cog):
                         )
                     }
                 cost = quote(item, quantity, int(balance or 0), owned)
-                await conn.execute('UPDATE profile SET snowflakes = snowflakes - $1 WHERE "user" = $2;', cost, user_id)
+                await conn.execute('UPDATE profile SET snowflakes = COALESCE(snowflakes, 0) - $1 WHERE "user" = $2;', cost, user_id)
                 if item.kind == "column":
                     # The column comes from the fixed catalogue, never from player input.
                     await conn.execute(f'UPDATE profile SET "{item.target}" = "{item.target}" + $1 WHERE "user" = $2;', quantity, user_id)
@@ -117,6 +178,11 @@ class ChristmasShop(commands.Cog):
 
     def _receipt(self, item: Item, quantity: int, cost: int, balance: int) -> str:
         what = f"**{item.name}**" + (f" x{quantity}" if quantity > 1 else "")
+        if item.currency == "coal":
+            got = f"{item.amount * quantity:,} snowflakes" if item.kind == "snowflakes" else what
+            note = " Your finale strikes hit harder now." if item.kind == "shard" else ""
+            test = " (test mode: nothing real was given)" if common.TEST_MODE else ""
+            return f"🪨 You traded **{cost} coal** for {got}. You have **{balance}** coal left.{note}{test}"
         if common.TEST_MODE:
             lines = [
                 f"🧪 You test-bought {what} for **{cost:,}** snowflakes. Your test wallet has **{balance:,}** left.",
@@ -135,6 +201,7 @@ class ChristmasShop(commands.Cog):
         description = (
             "Pick something from the menu, or type `$cs buy <number> [amount]`.\n"
             "Try a theme on your own card first with `$cs preview <number>`.\n"
+            "Trade coal from your present shelf for Krampus shards or snowflakes (items 11 and 12).\n"
             "Snowflakes come from adventures, the advent calendar, the present shelf and the Krampus finale. "
             "Themes are yours to keep."
         )
@@ -147,25 +214,22 @@ class ChristmasShop(commands.Cog):
             )
         embed = discord.Embed(title="🎁 The Christmas Shop", description=description, colour=SHOP_COLOUR)
         embed.set_image(url=f"attachment://{SHOP_FILENAME}")
-        png = render_shop(balance, owned, user.display_name, common.TEST_MODE)
+        png = render_shop(balance, owned, user.display_name, common.TEST_MODE, coal=self._coal(user.id))
         return embed, discord.File(io.BytesIO(png), filename=SHOP_FILENAME)
 
-    async def buy_from_menu(self, interaction: discord.Interaction, number: int, owner_id: int):
-        if not can_play(interaction.channel_id, interaction.user):
-            return await interaction.response.send_message(denied_text(), ephemeral=True)
+    async def buy_from_menu(self, interaction: discord.Interaction, number: int, view: "ShopView"):
+        # ShopView.interaction_check already made sure the presser may use this shop.
         try:
             item = find(number)
-            cost, balance = await self._purchase(interaction.user.id, item, 1)
+            cost, balance = await self._purchase(view.owner_id, item, 1)
         except ShopError as error:
             return await interaction.response.send_message(str(error), ephemeral=True)
         receipt = self._receipt(item, 1, cost, balance)
-        if interaction.user.id == owner_id:
-            # The shop shows its opener's balance and themes, so refresh it for them.
-            embed, file = await self._shop_message(interaction.user)
-            await interaction.response.edit_message(embed=embed, attachments=[file], view=ShopView(owner_id))
-            await interaction.followup.send(receipt, ephemeral=True)
-        else:
-            await interaction.response.send_message(receipt, ephemeral=True)
+        if view.owner_id != interaction.user.id:
+            receipt = f"For **{view.owner.display_name}**: " + receipt
+        embed, file = await self._shop_message(view.owner)
+        await interaction.response.edit_message(embed=embed, attachments=[file], view=ShopView(view.owner, view.allowed))
+        await interaction.followup.send(receipt, ephemeral=True)
 
     # ---- commands ---------------------------------------------------------
 
@@ -173,15 +237,15 @@ class ChristmasShop(commands.Cog):
     @commands.guild_only()
     async def shop(self, ctx):
         """Open the Christmas shop."""
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text())
         embed, file = await self._shop_message(ctx.author)
-        await ctx.send(embed=embed, file=file, view=ShopView(ctx.author.id))
+        await ctx.send(embed=embed, file=file, view=ShopView(ctx.author, acting_ids(ctx)))
 
     @shop.command(name="buy")
     async def shop_buy(self, ctx, item: int, quantity: int = 1):
         """Buy an item by its number. Crates and potions can be bought up to 25 at a time."""
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text())
         try:
             chosen = find(item)
@@ -194,7 +258,7 @@ class ChristmasShop(commands.Cog):
     @commands.cooldown(1, 5, commands.BucketType.user)
     async def shop_preview(self, ctx, *, choice: str):
         """Try a Christmas theme on your own card. Nothing is bought, granted or equipped."""
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text())
         item = theme_item(choice)
         if item is None:
@@ -217,7 +281,7 @@ class ChristmasShop(commands.Cog):
         """[Test] Refill your test wallet and forget your test themes."""
         if not common.TEST_MODE:
             return await ctx.send("Resets are only for test mode.")
-        if not can_play(ctx.channel.id, ctx.author):
+        if not ctx_can_play(ctx):
             return await ctx.send(denied_text())
         self.wallet.reset(ctx.author.id)
         await ctx.send(f"Your test wallet is back to {TEST_WALLET:,} snowflakes.")
