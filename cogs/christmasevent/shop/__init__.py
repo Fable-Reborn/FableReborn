@@ -22,6 +22,24 @@ log = logging.getLogger(__name__)
 
 SHOP_FILENAME = "christmas-shop.png"
 SHOP_COLOUR = 0xB81C26
+# The bot's own emojis (the same ones `$crates` uses), by item target. Unknown targets fall back to 🎁.
+ITEM_EMOJI = {
+    "crates_uncommon": "<:c_uncommon:1403797597532983387>",
+    "crates_rare": "<:c_rare:1403797594827657247>",
+    "crates_magic": "<:c_Magic:1403797589169541330>",
+    "crates_legendary": "<:c_Legendary:1403797587236225044>",
+    "crates_divine": "<:c_divine:1403797579635884202>",
+    "crates_mystery": "<:c_mystspark:1403797593129222235>",
+    "resetpotion": "<:resetpotion:1245034461960081409>",
+    "shard": "👹",
+    "snowflakes": "<:f_snowflake:1183619497412804660>",
+}
+
+
+def item_emoji(item) -> str:
+    if item.kind == "theme":
+        return "🎨"
+    return ITEM_EMOJI.get(item.target, "🎁")
 THEME_SOURCE = "event:christmas_shop"
 
 
@@ -33,7 +51,7 @@ class ShopSelect(discord.ui.Select):
                 description=f"{item.price:,} {item.currency}"
                 + (" · profile theme" if item.kind == "theme" else f" · {item.blurb}" if item.currency == "coal" else ""),
                 value=str(item.number),
-                emoji="🎨" if item.kind == "theme" else "🪨" if item.currency == "coal" else "🎁",
+                emoji=item_emoji(item),
             )
             for item in CATALOGUE
         ]

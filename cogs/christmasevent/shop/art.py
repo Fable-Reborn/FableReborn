@@ -76,6 +76,12 @@ def _theme_thumb(key: str, size: tuple):
 
 
 @lru_cache(maxsize=1)
+def _plain(name: str) -> str:
+    """The name without emojis and symbols the font can't draw (they'd show as boxes)."""
+    kept = "".join(ch for ch in name if ord(ch) < 0x2190 and not 0xFE00 <= ord(ch) <= 0xFE0F)
+    return " ".join(kept.split()) or "You"
+
+
 def _snowflake():
     return _icon("rewards/snowflake.png", 26)
 
@@ -205,7 +211,7 @@ def render_shop(balance: int, owned_themes: set, player: str, test_mode: bool, c
     # Footer: the player's balance.
     _panel(image, (60, footer_top, WIDTH - 60, footer_top + 48), radius=14)
     draw = ImageDraw.Draw(image)
-    label = f"{player}: {balance:,} snowflakes · {coal} coal" + ("  (test wallet)" if test_mode else "")
+    label = f"{_plain(player)}: {balance:,} snowflakes · {coal} coal" + ("  (test wallet)" if test_mode else "")
     flake = _snowflake()
     label_font = font("bold", 20)
     width = draw.textlength(label, font=label_font) + (32 if flake else 0)
