@@ -13,6 +13,7 @@ Saved progress
     christmas_coal             each player's coal, for the shop's coal exchange.
     christmas_activity         snowflakes each player earned from other activities per day (for the daily cap).
     christmas_devoted_claims   the bonus crate each devoted player picked after the finale (one per player).
+    christmas_elfhunt          each player's Elf Hunt board, picks and totals, saved as JSON.
     christmas_event_state      one row per shared module (Krampus), saved as JSON.
 """
 
@@ -74,6 +75,13 @@ TABLES = (
         user_id BIGINT PRIMARY KEY,
         reward TEXT NOT NULL,
         claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS christmas_elfhunt (
+        user_id BIGINT PRIMARY KEY,
+        data JSONB NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -280,3 +288,18 @@ async def claim_devoted(conn, user_id: int, reward: str) -> bool:
         return False
     await grant(conn, user_id, reward, 1)
     return True
+
+
+async def load_hunters(pool) -> list:
+    async with pool.acquire() as conn:
+        return await conn.fetch("SELECT user_id, data FROM christmas_elfhunt;")
+
+
+async def save_hunter(conn, user_id: int, data: dict) -> None:
+    """Saves a player's Elf Hunt state, inside the caller's transaction."""
+    await conn.execute(
+        "INSERT INTO christmas_elfhunt (user_id, data, updated_at) VALUES ($1, $2::jsonb, NOW()) "
+        "ON CONFLICT (user_id) DO UPDATE SET data = EXCLUDED.data, updated_at = NOW();",
+        user_id,
+        json.dumps(data),
+    )

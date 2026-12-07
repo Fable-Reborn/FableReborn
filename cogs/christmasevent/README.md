@@ -4,6 +4,7 @@ One loadable cog:
 
 - **Advent shelf** (`calendar/`, `$cal`): every player's own shelf of 25 presents, one a day. Each day unlocks at 00:00 UTC and holds the same gift for everyone. Some days are a pick between two gifts. Every present also rolls a surprise: it may turn out **golden** or come with **coal** (see below). Opening a present hits Krampus for the player's team.
 - **Krampus** (`boss/`): a boss that wears down over the season, then fights the two teams in a finale that plays itself, like the legendary raid. An hourly status post in the event channel shows how he's doing.
+- **Elf Hunt** (`elfhunt/`, `$elfhunt`): each player's own 5×5 board of presents with 3 elves hiding in them, and sometimes Santa. Its own on/off switch.
 - **Activity snowflakes** (`activity.py`): a little extra for adventures, PvE wins, tower floors and the ice dragon, up to 300 a day.
 - **Christmas shop** (`shop/`): `$cs` sells crates, a reset potion token and three Christmas profile themes for snowflakes, and has a coal exchange. It replaces the old Wintersday shop and does not sell the Christmas class (no puzzle pieces).
 - **GM tools** (`gm.py`): give players calendar days they missed, and make up for bugs.
@@ -130,6 +131,22 @@ Alts didn't tip the balance: the weaker-team rule counts the alt's activity like
 
 Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_action(user_id, amount)`.
 
+## Elf Hunt
+
+`$elfhunt` (`$elves`) shows the player's own board: 25 red present buttons, 5 to a row.
+
+- Each board hides **3 elves**. On **4%** of boards **Santa** hides in one of the other presents.
+- One pick opens one present. An empty present turns grey and shows **how many elves are in the 8 presents around it**, so later picks can be worked out instead of guessed.
+- Picks: **one every 10 minutes**, up to **6 saved**, at most **18 a day** (resets at 00:00 UTC).
+- The board stays until all 3 elves are found. Then a fresh one is dealt.
+- Rewards: an empty present 1–3 snowflakes, an elf **15**, clearing the board **+40**, Santa a **Legendary crate + 150 snowflakes**. Santa finds are announced in the status channel.
+- `$elfhunt top` lists the most elves found and everyone who found Santa.
+- GMs open and close it with `$elfhunt open` / `$elfhunt close` (saved across restarts). It starts closed.
+- Built for phones: each button is one emoji or one digit, and the stats are short lines, not side-by-side fields.
+- Safe to spam: one player's picks run one at a time, so a double press can't spend a pick twice. Each pick and its reward are saved in one transaction; if that fails, the pick isn't used. Players without a character can't pick. Alts have their own board (`$alt elfhunt`).
+
+Simulated over 20 days with 18 picks a day: about **2,200 snowflakes** picking at random and about **4,000** using the hints. Santa turns up for about 1 player in 4. Because of the daily limit, players who check in a few times a day get as much as grinders.
+
 ## Commands
 
 | Command | Who | What it does |
@@ -138,6 +155,8 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `krampus` | anyone | The tracker: health, phase, team standings, and your own team. |
 | `krampus join` (`strike`, `hit`) | players | Join the finale while it's gathering. Same as the Join button. Use `$alt krampus join` for your alt. |
 | `krampus claim` | players | After the finale, players active on 15+ days pick a Legendary, Fortune or Divine crate. Once. |
+| `elfhunt` (`elves`, `elf`) | players | Your Elf Hunt board. Use `$alt elfhunt` for your alt. |
+| `elfhunt top` | anyone | Most elves found, and Santa finders. |
 | `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 golden-present finders. Players are tagged but not pinged. |
 | `cs`, `cs buy <number> [amount]` | players | The Christmas shop and coal exchange, and buying by number. The shop also has a buy menu. |
 | `cs preview <number>` | players | Try a Christmas theme on your own card. Nothing is bought, granted or equipped. |
@@ -147,6 +166,7 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 | `krampus assign @a @b ...` | GM | Snake-draft the listed players into two teams. Most active first. |
 | `krampus damage <amount> @player` | GM | Add damage, subject to the daily cap. |
 | `krampus finale` | GM | Once Krampus is vulnerable: pings the Fablers role in the status channel, takes fighters for 15 minutes, then plays 20 rounds and pays out by itself. |
+| `elfhunt open`, `elfhunt close` | GM | Open or close the Elf Hunt. Boards and totals are kept. |
 | `krampus status` | GM | Refresh the hourly status post now (it reposts if it was deleted). |
 | `snowflakereset` | GM | Set every player's snowflakes to 0, after a confirm button. A backup table `christmas_snowflake_backup_<time>` is saved first. |
 | `krampus rewards` | GM | Show who would win and receive what, including finale snowflakes, devoted players and how many regulars Krampus is scaled to. |
@@ -183,6 +203,7 @@ Tables are created by the cog on load (`store.py`):
 - `christmas_coal`: each player's coal. Each claim row also saves its surprise in `extra`.
 - `christmas_devoted_claims`: the crate each devoted player picked (one row per player).
 - `christmas_activity`: activity snowflakes earned per player per day, for the daily cap.
+- `christmas_elfhunt`: each player's Elf Hunt board, picks and totals.
 - `christmas_event_state`: Krampus (teams, damage, shards, phase, finale progress, the status and finale post ids). Saved every 30 seconds when something changed, at every finale step, and on unload. A restart during the finale carries on.
 
 ## The Krampus pet

@@ -8,12 +8,13 @@ import logging
 from .activity import ChristmasActivity
 from .boss import ChristmasBoss
 from .calendar import ChristmasCalendar
+from .elfhunt import ChristmasElfHunt
 from .gm import ChristmasGM
 from .shop import ChristmasShop
 
 log = logging.getLogger(__name__)
 
-OUR_COGS = ("ChristmasCalendar", "ChristmasBoss", "ChristmasShop", "ChristmasGM", "ChristmasActivity")
+OUR_COGS = ("ChristmasCalendar", "ChristmasBoss", "ChristmasShop", "ChristmasGM", "ChristmasActivity", "ChristmasElfHunt")
 # Commands the old Wintersday cog also has. If it is loaded, they are taken over so this cog can load:
 # `calendar`, and the `xmasshop` shop with its `cs` alias. Wintersday's other commands keep working.
 TAKEOVER = ("calendar", "xmasshop", "cs", "christmasshop")
@@ -31,3 +32,4 @@ async def setup(bot):
     await bot.add_cog(ChristmasShop(bot))
     await bot.add_cog(ChristmasGM(bot))
     await bot.add_cog(ChristmasActivity(bot))
+    await bot.add_cog(ChristmasElfHunt(bot))
