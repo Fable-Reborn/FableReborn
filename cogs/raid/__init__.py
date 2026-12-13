@@ -50,6 +50,21 @@ from utils.checks import AlreadyRaiding, has_char, is_gm, is_god
 from utils.i18n import _, locale_doc
 from utils.joins import JoinView
 
+RAID_BID_SECONDS = 60
+RAID_BID_MIN_RAISE = 10
+
+
+def minimum_raid_bid(highest: int) -> int:
+    """Lowest bid the raid crate auction accepts. Opens at $1, then always scales.
+
+    Each raise is 10% of the top bid and never less than $10, so nobody can
+    stretch the auction out with $1 raises.
+    """
+    highest = int(highest)
+    if highest <= 0:
+        return 1
+    return highest + max(RAID_BID_MIN_RAISE, highest // 10)
+
 
 def raid_channel():
     def predicate(ctx):
@@ -1705,21 +1720,10 @@ class Raid(commands.Cog):
                         return False
                     if not raid_channel or msg.channel.id != raid_channel.id or not any(msg.author == k[0] for k in self.raid.keys()):
                         return False
-                    if highest_bid[1] == 0:  # Allow starting bid to be $1
-                        if val < 1:
-                            return False
-                        else:
-                            return True
-                    if val > highest_bid[1]:
-                        if highest_bid[1] < 100:
-                            return True
-                    if val < int(highest_bid[1] * 1.1):  # Minimum bid is 10% higher than the highest bid
+                    if val < minimum_raid_bid(highest_bid[1]):
                         return False
-                    if (
-                            msg.author.id == highest_bid[0]
-                    ):  # don't allow a player to outbid themselves
-                        return False
-                    return True
+                    # don't allow a player to outbid themselves
+                    return highest_bid[1] == 0 or msg.author.id != highest_bid[0]
 
                 # If there are no users left in the raid, skip the bidding
                 if not self.raid:
@@ -1751,9 +1755,15 @@ class Raid(commands.Cog):
                                     current_channel, p[4:-4]
                                 )
 
+                    # Only an accepted bid restarts the clock, so bids a player
+                    # can't pay for don't keep the auction open.
+                    loop = asyncio.get_running_loop()
+                    bid_deadline = loop.time() + RAID_BID_SECONDS
                     while True:
                         try:
-                            msg = await self.bot.wait_for("message", timeout=60, check=check)
+                            msg = await self.bot.wait_for(
+                                "message", timeout=max(0, bid_deadline - loop.time()), check=check
+                            )
                         except asyncio.TimeoutError:
                             break
                         bid = int(msg.content)
@@ -1800,14 +1810,12 @@ class Raid(commands.Cog):
                         highest_bid = [current_bidder, bid]
 
                         # Notify all channels
-                        next_bid = int(bid * 1.1) if bid >= 100 else None
+                        bid_deadline = loop.time() + RAID_BID_SECONDS
+                        next_bid = minimum_raid_bid(bid)
                         for channel_id in channels_ids:
                             current_channel = self.bot.get_channel(channel_id)
                             if current_channel:
-                                if next_bid is not None:
-                                    content = f"{msg.author.mention} bids **${bid}**!\nThe minimum next bid is **${next_bid}**."
-                                else:
-                                    content = f"{msg.author.mention} bids **${bid}**!"
+                                content = f"{msg.author.mention} bids **${bid}**!\nThe minimum next bid is **${next_bid}**."
                                 await current_channel.send(
                                     content,
                                     allowed_mentions=discord.AllowedMentions.none(),
@@ -2457,21 +2465,10 @@ class Raid(commands.Cog):
                         return False
                     if msg.channel.id != ctx.channel.id or not any(msg.author == k[0] for k in self.raid.keys()):
                         return False
-                    if highest_bid[1] == 0:  # Allow starting bid to be $1
-                        if val < 1:
-                            return False
-                        else:
-                            return True
-                    if val > highest_bid[1]:
-                        if highest_bid[1] < 100:
-                            return True
-                    if val < int(highest_bid[1] * 1.1):  # Minimum bid is 10% higher than the highest bid
+                    if val < minimum_raid_bid(highest_bid[1]):
                         return False
-                    if (
-                            msg.author.id == highest_bid[0]
-                    ):  # don't allow a player to outbid themselves
-                        return False
-                    return True
+                    # don't allow a player to outbid themselves
+                    return highest_bid[1] == 0 or msg.author.id != highest_bid[0]
 
                 # If there are no users left in the raid, skip the bidding
                 if not self.raid:
@@ -2501,9 +2498,15 @@ class Raid(commands.Cog):
                                 )
 
 
+                    # Only an accepted bid restarts the clock, so bids a player
+                    # can't pay for don't keep the auction open.
+                    loop = asyncio.get_running_loop()
+                    bid_deadline = loop.time() + RAID_BID_SECONDS
                     while True:
                         try:
-                            msg = await self.bot.wait_for("message", timeout=60, check=check)
+                            msg = await self.bot.wait_for(
+                                "message", timeout=max(0, bid_deadline - loop.time()), check=check
+                            )
                         except asyncio.TimeoutError:
                             break
                         bid = int(msg.content)
@@ -2550,14 +2553,12 @@ class Raid(commands.Cog):
                                 highest_bid = [current_bidder, bid]
 
                         # Notify all channels
-                        next_bid = int(bid * 1.1) if bid >= 100 else None
+                        bid_deadline = loop.time() + RAID_BID_SECONDS
+                        next_bid = minimum_raid_bid(bid)
                         for channel_id in channels_ids:
                             channel = self.bot.get_channel(channel_id)
                             if channel:
-                                if next_bid is not None:
-                                    content = f"{msg.author.mention} bids **${bid}**!\nThe minimum next bid is **${next_bid}**."
-                                else:
-                                    content = f"{msg.author.mention} bids **${bid}**!"
+                                content = f"{msg.author.mention} bids **${bid}**!\nThe minimum next bid is **${next_bid}**."
                                 await channel.send(
                                     content,
                                     allowed_mentions=discord.AllowedMentions.none(),
