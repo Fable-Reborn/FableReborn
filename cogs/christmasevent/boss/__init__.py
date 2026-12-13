@@ -1,7 +1,8 @@
 """Krampus: a boss that wears down over the season, then fights the two teams in a finale.
 
 The finale plays itself, like the legendary raid: a GM opens it, the bot pings the event role in the
-status channel, players press Join for 15 minutes, then 20 automatic rounds play out on one message.
+status channel, and everyone on a team is in the fight. Players not on a team yet can press Join
+during the 15-minute gathering. Then 20 automatic rounds play out on one message.
 
 Part of the christmasevent cog. Test mode grants nothing and logs what would be granted.
 """
@@ -34,8 +35,9 @@ PHASE_TEXT = {
     ),
     "vulnerable": "He is weakened! The finale starts when a GM calls it. Damage now still counts for your team.",
     "gathering": (
-        "The finale is gathering! Press **Join the fight** on the finale post, or use `$krampus join`. "
-        "Once it starts, the fight plays itself: everyone who joined strikes every round."
+        "The finale is gathering! Everyone on a team is in the fight automatically. Not on a team yet? "
+        "Press **Join the fight** on the finale post, or use `$krampus join`. "
+        "Once it starts, the fight plays itself: every fighter strikes every round."
     ),
     "final": (
         f"The finale is on! Every fighter strikes each round, for {logic.FINALE_ROUNDS} rounds. "
@@ -480,7 +482,7 @@ class ChristmasBoss(commands.Cog):
         if self.state.phase != "gathering":
             return "The finale is not taking fighters right now."
         if user_id in self.state.joined:
-            return "You're already in the fight. It plays itself, so you can sit back and watch!"
+            return "You're already in the fight: everyone on a team fights automatically. It plays itself, so sit back and watch!"
         if not await self._has_character(user_id):
             return store.NO_CHARACTER
         team = await self.join(user_id)
@@ -668,7 +670,7 @@ class ChristmasBoss(commands.Cog):
         damage = logic.season_damage(self.state).get(user_id, 0)
         line = f"{TEAM_EMOJI[team]} **{team}** · your damage this season: **{damage:,}**"
         if self.state.phase == "gathering":
-            line += "\n✅ You're in the finale." if user_id in self.state.joined else "\nJoin the finale with `$krampus join`!"
+            line += "\n✅ You're in the finale automatically." if user_id in self.state.joined else "\nJoin the finale with `$krampus join`!"
         elif self.state.phase == "final" and user_id in self.state.joined:
             line += f"\n⚔️ Finale damage: **{self.state.player_final_damage.get(user_id, 0):,}**"
         return line
@@ -676,7 +678,8 @@ class ChristmasBoss(commands.Cog):
     @krampus.command(name="join", aliases=["strike", "hit"])
     @commands.guild_only()
     async def krampus_join(self, ctx):
-        """Join the finale while it's gathering. Works through `$alt` for your linked alt."""
+        """Join the finale while it's gathering, if you're not on a team yet (team players are in
+        automatically). Works through `$alt` for your linked alt."""
         if not ctx_can_play(ctx):
             return await ctx.send(denied_text())
         await ctx.send(f"{ctx.author.display_name}: " + await self.join_fight(ctx.author.id),
@@ -744,8 +747,8 @@ class ChristmasBoss(commands.Cog):
     @krampus.command(name="finale")
     @is_gm()
     async def krampus_finale(self, ctx):
-        """[GM] Open the finale: pings the event role in the status channel, takes fighters for
-        15 minutes, then plays the fight out. Only works once Krampus is vulnerable."""
+        """[GM] Open the finale: pings the event role in the status channel, puts everyone on a team in
+        the fight, takes new fighters for 15 minutes, then plays the fight out. Only works once Krampus is vulnerable."""
         channel = self._status_channel() or ctx.channel
         try:
             logic.start_gathering(self.state, time.time())
@@ -757,9 +760,10 @@ class ChristmasBoss(commands.Cog):
         ping = f"{role.mention} " if role is not None else ""
         embed, file = self._embed()
         message = await channel.send(
-            f"{ping}🔔 **The Krampus finale is gathering!** Press **Join the fight** (or `$krampus join`) "
+            f"{ping}🔔 **The Krampus finale is gathering!** Everyone on a team is already in the fight "
+            f"(**{len(self.state.joined)}** fighters). Not on a team yet? Press **Join the fight** (or `$krampus join`) "
             f"in the next {logic.GATHER_MINUTES} minutes. Then the fight plays itself over "
-            f"{logic.FINALE_ROUNDS} rounds: everyone who joined strikes every round, and Krampus chains a few "
+            f"{logic.FINALE_ROUNDS} rounds: every fighter strikes every round, and Krampus chains a few "
             "fighters each round so they sit out the next one.",
             embed=embed, file=file, view=JoinView(),
             allowed_mentions=discord.AllowedMentions(roles=[role] if role is not None else False, users=False, everyone=False),

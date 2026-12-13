@@ -18,13 +18,18 @@ TEAM_NAMES = ("Snow Elves", "Gingerbread Guard")
 REGULAR_DAYS = 3
 SEASON_HP_PER_REGULAR = 2000
 MIN_SEASON_HP = 15000
-FINALE_HP_PER_REGULAR = 1800
+FINALE_HP_PER_REGULAR = 1800  # the bar's weak point during the season
 MIN_FINALE_HP = 8000
+# Everyone on a team fights the finale automatically, so its health is set from the fighters when
+# it starts. Simulated with real shard counts, he falls in round 15 or 16 of 20.
+FINALE_HP_PER_FIGHTER = 3300
+MIN_FINALE_FIGHT_HP = 3300
 # Most damage one player can add to the boss in one UTC day. Extra damage is not counted.
 DAILY_CAP = 300
 # Days with at least one hit that earn the devoted reward (the season runs 21 days).
 DEVOTED_DAYS = 15
-# The finale plays itself, like a raid: players join during the gathering, then every fighter
+# The finale plays itself, like a raid: everyone on a team is in it, players not on a team yet can
+# join during the gathering, then every fighter
 # strikes once a round. Each round Krampus chains a few fighters, who sit out the next round.
 GATHER_MINUTES = 15
 FINALE_ROUNDS = 20
@@ -209,13 +214,17 @@ def start_gathering(state: BossState, now: float) -> None:
         raise BossError("Krampus is not vulnerable yet, so the finale cannot start.")
     refresh(state)
     state.phase = "gathering"
+    # Everyone already on a team fights; Krampus's health is set from how many fighters there are.
+    state.joined = sorted(state.teams)
+    state.weak_hp = max(MIN_FINALE_FIGHT_HP, FINALE_HP_PER_FIGHTER * len(state.joined))
+    state.max_hp = state.weak_hp + season_pool(state)
     state.hp = state.weak_hp
     state.gather_ends = now + GATHER_MINUTES * 60
     state.round = 0
 
 
 def join_finale(state: BossState, user_id: int) -> bool:
-    """Adds a fighter during the gathering. Returns False if they had already joined."""
+    """Adds a fighter during the gathering (players on a team are in already). Returns False if they had already joined."""
     if state.phase != "gathering":
         raise BossError("The finale is not taking fighters right now." if state.phase != "final"
                         else "The fight has already started. Join quicker next time!")
@@ -224,6 +233,12 @@ def join_finale(state: BossState, user_id: int) -> bool:
     if user_id in state.joined:
         return False
     state.joined.append(user_id)
+    # A late fighter makes him tougher by the same amount as one who was already on a team.
+    grown = max(MIN_FINALE_FIGHT_HP, FINALE_HP_PER_FIGHTER * len(state.joined)) - state.weak_hp
+    if grown > 0:
+        state.weak_hp += grown
+        state.max_hp += grown
+        state.hp += grown
     return True
 
 
@@ -305,10 +320,10 @@ def rewards_for(state: BossState) -> dict:
     snowflakes = {}
     for user in strikers:
         snowflakes[user] = FINALE_SNOWFLAKES + (SLAYER_SNOWFLAKES if state.phase == "defeated" else 0)
-    # Winning-team snowflakes go to members who struck or were regulars, not one-off visitors.
+    # Winning-team snowflakes go to regulars, not one-off visitors (everyone on a team strikes now).
     days = active_days(state)
     for user in team_members:
-        if user in snowflakes or days.get(user, 0) >= REGULAR_DAYS:
+        if days.get(user, 0) >= REGULAR_DAYS:
             snowflakes[user] = snowflakes.get(user, 0) + WINNER_SNOWFLAKES
     return {
         "winner": winner,

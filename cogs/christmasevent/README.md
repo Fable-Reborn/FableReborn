@@ -74,7 +74,8 @@ The gate is in `common.py`. To limit the event to a channel or to roles again, s
 - **Krampus shards** come from golden presents (about 1 in 20 presents) and the coal exchange. Each one adds 20% to that player's finale strikes, up to 60%.
 - The moment he is weakened, the status channel says so.
 - **The finale plays itself**, like the legendary raid:
-  1. A GM runs `$krampus finale` once he is vulnerable. The bot posts in the status channel, pings the **Fablers** role, and shows a **Join the fight** button for **15 minutes**. `$krampus join` works too (and `$alt krampus join` for alts). Joining needs a character. A player with no team yet is put on one.
+  1. A GM runs `$krampus finale` once he is vulnerable. The bot posts in the status channel and pings the **Fablers** role. **Everyone on a team is in the fight automatically.** For **15 minutes**, players not on a team yet can press **Join the fight** (or `$krampus join`, `$alt krampus join` for alts) to get on one and fight. Joining needs a character.
+  - His finale health is set when the gathering opens: **3,300 per fighter** (`FINALE_HP_PER_FIGHTER`), and each late joiner adds 3,300 more. Simulated with real shard counts, he falls in round 15 or 16, at every server size.
   2. Then **20 rounds**, one every **20 seconds** (about 7 minutes). Every fighter strikes each round for 100 to 300 damage, plus their shard bonus. Nobody has to click anything.
   3. Each round Krampus **chains** 10% of the fighters (at least one). They sit out the next round.
   4. One live post is edited each round: HP, finale damage per team, the last rounds and who is in chains.
@@ -82,7 +83,7 @@ The gate is in `common.py`. To limit the event to a channel or to roles again, s
 - A restart during the finale picks up where it stopped: the gathering keeps its end time, and the fight continues from the round it was on.
 - When the finale ends:
   - Every fighter who dealt damage gets 500 snowflakes, plus 500 more if Krampus was defeated rather than escaping.
-  - Members of the winning team who fought or were regulars get 1,000 snowflakes.
+  - Members of the winning team who were regulars (3+ days) get 1,000 snowflakes. One-off visitors fight but don't get this bonus.
   - The whole winning team gets a **Krampus egg** (`WINNER_REWARD`), which hatches in 36 hours. See *The Krampus pet* below.
   - Players active on 15 or more days pick a **Legendary, Fortune or Divine crate** with `$krampus claim` (`DEVOTED_CHOICES`). The pick is saved in the database, so it can only happen once.
   - The payout is marked done and saved before anything is granted, so it can never run twice, not even after a restart.
@@ -91,6 +92,8 @@ The gate is in `common.py`. To limit the event to a channel or to roles again, s
 ### Expected pace
 
 A simulated season (Dec 5–25), one present a day with catch-up, with a realistic mix of players: 30% drop-ins, 35% casual, 25% regular and 10% grinders, some with alts. It uses the real rules.
+
+Finale columns below are from before auto-join, when players had to press Join. With everyone on a team fighting, he falls in round 15 or 16.
 
 | Players | Weak point reached | Finale, 70% of casual+ players join | 50% join | 30% join |
 |---|---|---|---|---|
@@ -153,7 +156,7 @@ Simulated over 20 days with 18 picks a day: about **2,200 snowflakes** picking a
 |---|---|---|
 | `calendar` (`cal`, `advent`) | players | Your advent shelf: open today's present (and any you missed). Use `$alt cal` for your alt. |
 | `krampus` | anyone | The tracker: health, phase, team standings, and your own team. |
-| `krampus join` (`strike`, `hit`) | players | Join the finale while it's gathering. Same as the Join button. Use `$alt krampus join` for your alt. |
+| `krampus join` (`strike`, `hit`) | players | Join the finale while it's gathering, for players not on a team yet (team players are in automatically). Same as the Join button. Use `$alt krampus join` for your alt. |
 | `krampus claim` | players | After the finale, players active on 15+ days pick a Legendary, Fortune or Divine crate. Once. |
 | `elfhunt` (`elves`, `elf`) | players | Your Elf Hunt board. Use `$alt elfhunt` for your alt. |
 | `elfhunt top` | anyone | Most elves found, and Santa finders. |
