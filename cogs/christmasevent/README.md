@@ -5,7 +5,7 @@ One loadable cog:
 - **Advent shelf** (`calendar/`, `$cal`): every player's own shelf of 25 presents, one a day. Each day unlocks at 00:00 UTC and holds the same gift for everyone. Some days are a pick between two gifts. Every present also rolls a surprise: it may turn out **golden** or come with **coal** (see below). Opening a present hits Krampus for the player's team.
 - **Krampus** (`boss/`): a boss that wears down over the season, then fights the two teams in a finale that plays itself, like the legendary raid. An hourly status post in the event channel shows how he's doing.
 - **Elf Hunt** (`elfhunt/`, `$elfhunt`): each player's own 5×5 board of presents with 3 elves hiding in them, and sometimes Santa. Its own on/off switch.
-- **Activity snowflakes** (`activity.py`): a little extra for adventures, PvE wins, tower floors and the ice dragon, up to 300 a day.
+- **Activity snowflakes** (`activity.py`): a little extra for adventures, PvE wins, tower floors and the ice dragon. Adventures pay every time; the rest stops at 300 a day.
 - **Christmas shop** (`shop/`): `$cs` sells crates, a reset potion token and three Christmas profile themes for snowflakes, and has a coal exchange. It replaces the old Wintersday shop and does not sell the Christmas class (no puzzle pieces).
 - **GM tools** (`gm.py`): give players calendar days they missed, and make up for bugs.
 
@@ -111,12 +111,14 @@ While the Wintersday flag is on (`$gmevent christmas on`), the rest of the game 
 
 | Activity | Snowflakes |
 |---|---|
-| Adventure | 5 per level (a level 30 adventure: 150) |
+| Adventure | 5 per level (a level 30 adventure: 150), **not capped** |
 | PvE battle won | 10 |
 | Battle tower floor cleared | 30 |
 | Ice dragon win | Each party member gets a fifth of the stage's old reward: 35, 60, 120, 180 or 300 |
 
-All of it together stops at **300 per player per UTC day**, kept in the database (`christmas_activity`), so restarts can't reset it. A small note tells the player what they got and how much of today's 300 is used. A dragon kill reported twice by two code paths pays once.
+Adventures pay for every completed adventure and don't count toward the cap. A level N adventure takes N hours (before speed-ups), so the pay per hour is the same at every level: running many short adventures earns no more than one long one. With every speed-up (the 25% time cut everyone has and a time booster), that's at most about 13 snowflakes an hour, about 320 a day for someone who sends adventures around the clock. A failed adventure pays nothing.
+
+PvE, the tower and the ice dragon together stop at **300 per player per UTC day**, kept in the database (`christmas_activity`), so restarts can't reset it. A small note tells the player what they got and how much of today's 300 is used. A dragon kill reported twice by two code paths pays once.
 
 Over 21 days that's about 1,400 for a casual player, 4,200 for a regular and 6,300 for a grinder (the cap). Without the cap, at the old adventure rate (20–30 per level), a grinder would make about 47,000. The adventure cog calls this cog when it's loaded; without it, adventures pay the old rate.
 
@@ -196,7 +198,7 @@ Live mode is on (`TEST_MODE = False` in `common.py`). Rewards are real:
 - **Calendar:** each day's gift. Pet XP Potions are 1 per potion day (days 5, 9, 12, 16, 19 and 22, plus an option on day 7), because a potion is worth 1,200 dragoncoins in the premium shop.
 - **Golden presents:** a Fortune, Divine or Legendary crate, or a Krampus shard (which goes to Krampus).
 - **Finale:** snowflakes, a Krampus egg for the winning team, and a crate of their choice for devoted players.
-- **Activity:** up to 300 snowflakes a day from adventures, PvE, the tower and the ice dragon.
+- **Activity:** snowflakes for every adventure, plus up to 300 a day from PvE, the tower and the ice dragon.
 
 Snowflakes and crates are `profile` columns; potions go to `user_consumables` like the premium shop. Each payout and the progress it belongs to are written in one transaction, so a failure leaves nothing half done.
 

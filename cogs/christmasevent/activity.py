@@ -1,11 +1,12 @@
 """Snowflakes from the rest of the game while the Christmas event runs.
 
-A small nudge for playing normally, not a farm: every source pays a little, and all of them together
-stop at DAILY_CAP snowflakes per player per UTC day. The cap is kept in the database, so restarts
+A small nudge for playing normally, not a farm: every source pays a little. PvE, the tower and the
+ice dragon together stop at DAILY_CAP snowflakes per player per UTC day. Adventures pay outside the
+cap (see award_adventure): their time already grows with the level. The cap is kept in the database, so restarts
 and several bot processes can't get around it. Only paid while the Wintersday flag is on
 (`$gmevent christmas on`).
 
-    Adventure       5 per adventure level (a level 30 adventure: 150)
+    Adventure       5 per adventure level (a level 30 adventure: 150), not capped
     PvE battle win  10
     Tower floor     30 per floor cleared
     Ice dragon      a fifth of the stage's old snowflake reward, to every party member
@@ -106,6 +107,29 @@ class ChristmasActivity(commands.Cog):
                 "UPDATE christmas_activity SET amount = amount + $1 WHERE user_id = $2 AND day = $3;", pay, user_id, day
             )
         return pay
+
+    async def award_adventure(self, user_id: int, level: int, conn=None) -> int:
+        """Pays for a finished adventure: ADVENTURE_PER_LEVEL per level, outside the daily cap and
+        not counted toward it. Adventure time grows with the level (level N takes N hours before
+        speed-ups), so the pay per hour is the same at every level. Returns what was paid."""
+        amount = adventure_snowflakes(level)
+        if amount <= 0 or not self.enabled():
+            return 0
+        pool = getattr(self.bot, "pool", None)
+        if conn is None and pool is None:
+            return 0
+        query = 'UPDATE profile SET snowflakes = COALESCE(snowflakes, 0) + $1 WHERE "user" = $2;'
+        try:
+            if conn is not None:
+                async with conn.transaction():  # a savepoint inside the adventure's own transaction
+                    done = await conn.execute(query, amount, user_id)
+            else:
+                async with pool.acquire() as own:
+                    done = await own.execute(query, amount, user_id)
+        except Exception:
+            log.exception("Christmas activity: adventure snowflakes failed for %s", user_id)
+            return 0
+        return 0 if str(done).endswith(" 0") else amount
 
     async def earned_today(self, user_id: int) -> int:
         pool = getattr(self.bot, "pool", None)

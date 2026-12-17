@@ -1835,10 +1835,8 @@ class Adventure(commands.Cog):
 
                 christmas = self.bot.get_cog("ChristmasActivity")
                 if self._is_event_enabled("wintersday") and christmas is not None:
-                    # The Christmas event pays a little per level, inside its daily snowflake cap.
-                    snowflakes = await christmas.award(
-                        ctx.author.id, num * christmas.ADVENTURE_PER_LEVEL, conn=conn
-                    )
+                    # The Christmas event pays a little per level, outside its daily snowflake cap.
+                    snowflakes = await christmas.award_adventure(ctx.author.id, num, conn=conn)
                 elif self._is_event_enabled("wintersday"):
                     float_snowflakes = randomm.uniform(num * 20, num * 30)
                     snowflakes = round(float_snowflakes)
