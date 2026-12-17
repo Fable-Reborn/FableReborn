@@ -33,12 +33,12 @@ class Item:
 
 
 CATALOGUE: tuple[Item, ...] = (
-    Item(1, "Uncommon Crate", 700, "column", "crates_uncommon", "rewards/crate_uncommon.png"),
-    Item(2, "Rare Crate", 1300, "column", "crates_rare", "rewards/crate_rare.png"),
-    Item(3, "Magic Crate", 2000, "column", "crates_magic", "rewards/crate_magic.png"),
-    Item(4, "Legendary Crate", 5700, "column", "crates_legendary", "rewards/crate_legendary.png"),
-    Item(5, "Divine Crate", 8000, "column", "crates_divine", "rewards/crate_divine.png"),
-    Item(6, "Mystery Crate", 1500, "column", "crates_mystery", "mystery"),
+    Item(1, "Uncommon Crate", 175, "column", "crates_uncommon", "rewards/crate_uncommon.png"),
+    Item(2, "Rare Crate", 325, "column", "crates_rare", "rewards/crate_rare.png"),
+    Item(3, "Magic Crate", 500, "column", "crates_magic", "rewards/crate_magic.png"),
+    Item(4, "Legendary Crate", 1425, "column", "crates_legendary", "rewards/crate_legendary.png"),
+    Item(5, "Divine Crate", 2000, "column", "crates_divine", "rewards/crate_divine.png"),
+    Item(6, "Mystery Crate", 375, "column", "crates_mystery", "mystery"),
     Item(7, "Reset Potion Token", 2000, "column", "resetpotion", "resetpotion"),
     Item(8, "Hearthglow", 2500, "theme", "hearthglow", "hearthglow", "Presents on a mantel by a crackling fire."),
     Item(9, "Northstar Reindeer", 2500, "theme", "northstar", "northstar", "A reindeer with starlit antlers."),

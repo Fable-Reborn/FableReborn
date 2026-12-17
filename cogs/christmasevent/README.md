@@ -32,8 +32,8 @@ The surprise is saved with the claim. Missed days opened later, and days given b
 
 | # | Item | Snowflakes |
 |---|---|---|
-| 1-5 | Uncommon, Rare, Magic, Legendary, Divine crate | 700, 1,300, 2,000, 5,700, 8,000 |
-| 6 | Mystery crate | 1,500 |
+| 1-5 | Uncommon, Rare, Magic, Legendary, Divine crate | 175, 325, 500, 1,425, 2,000 (all crates 75% off: were 700, 1,300, 2,000, 5,700, 8,000) |
+| 6 | Mystery crate | 375 (75% off: was 1,500) |
 | 7 | Reset potion token | 2,000 |
 | 8 | Hearthglow theme (`hearthglow`) | 2,500 |
 | 9 | Northstar Reindeer theme (`northstar`) | 2,500 |
@@ -103,7 +103,7 @@ Finale columns below are from before auto-join, when players had to press Join. 
 
 Krampus reaches his weak point on about the same day at any size, so the finale can be planned for Dec 22–23. A good turnout wins with a few rounds to spare, half the usual crowd is a coin flip, and a poor turnout loses. The gap between the teams' season damage stayed around 1–2%.
 
-Event snowflakes per player: up to about 2,250 from a full calendar (including the Advent Keeper bonus), about 300 from trading coal, 500 to 2,000 from the finale, and activity snowflakes (below). All three themes together cost 9,000; a Legendary crate costs 5,700.
+Event snowflakes per player: up to about 2,250 from a full calendar (including the Advent Keeper bonus), about 300 from trading coal, 500 to 2,000 from the finale, and activity snowflakes (below). All three themes together cost 9,000; a Legendary crate costs 1,425 and a Divine crate 2,000 (75% off).
 
 ## Activity snowflakes
 
