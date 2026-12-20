@@ -1,8 +1,8 @@
 """`$ready` (or `$rdy`): what this character can do right now, for their own level, class, pets and so on.
 
 Opens on a short list of everyday commands: the ready ones, then those coming back. Buttons (or
-`$ready all`, `$ready cooldowns`) show everything that is ready, and everything on cooldown or not open
-to them yet. `$timers` stays the raw list of every cooldown.
+`$ready all`, `$ready more`, `$ready cooldowns`) show everything on two pages, the second for less common
+commands, and everything on cooldown or not open to them yet. `$timers` stays the raw list of every cooldown.
 
 Looking only reads. The cooldown checks set the cooldown when they pass, so this never runs a command's
 checks (no `can_run`): it reads the same Redis keys with TTL, all in one pipeline.
@@ -31,12 +31,14 @@ VIEW_SECONDS = 300
 REREAD_SECONDS = 3                # presses closer together than this reuse what was just read
 ADVENTURE_GRACE = 15_552_000      # how long a finished adventure's key lives on, see Bot.start_adventure
 PAGE_WORDS = {
-    **dict.fromkeys(("all", "everything", "full", "more"), lib.EVERYTHING),
+    **dict.fromkeys(("all", "everything", "full"), lib.EVERYTHING),
+    **dict.fromkeys(("more", "rare", "other", "all2"), lib.LESS_COMMON),
     **dict.fromkeys(("cooldown", "cooldowns", "cd", "cds", "timers", "waiting", "locked"), lib.WAITING),
 }
 PAGES = ((lib.EVERYDAY, "Everyday", "📅"), (lib.EVERYTHING, "Everything", "📜"),
          (lib.WAITING, "Cooldowns and locked", "⏳"))
-TITLES = {lib.EVERYDAY: "ready now", lib.EVERYTHING: "everything ready now", lib.WAITING: "not ready yet"}
+TITLES = {lib.EVERYDAY: "ready now", lib.EVERYTHING: "everything (page 1 of 2)",
+          lib.LESS_COMMON: "everything (page 2 of 2)", lib.WAITING: "not ready yet"}
 NO_PINGS = discord.AllowedMentions.none()
 
 PROFILE_SQL = (
@@ -107,7 +109,7 @@ class ReadyView(discord.ui.View):
     def build(self):
         self.clear_items()
         for page, label, emoji in PAGES:
-            here = page == self.page
+            here = page == (lib.EVERYTHING if self.page == lib.LESS_COMMON else self.page)
             style = discord.ButtonStyle.primary if here else discord.ButtonStyle.secondary
             button = discord.ui.Button(label=label, emoji=emoji, style=style, disabled=here)
             button.callback = self.turn_to(page)
@@ -115,6 +117,12 @@ class ReadyView(discord.ui.View):
         refresh = discord.ui.Button(label="Refresh", emoji="🔄", style=discord.ButtonStyle.secondary)
         refresh.callback = self.redraw
         self.add_item(refresh)
+        if self.page in (lib.EVERYTHING, lib.LESS_COMMON):
+            first = self.page == lib.EVERYTHING
+            turn = discord.ui.Button(label="Less common commands" if first else "Back to page 1",
+                                     emoji="▶️" if first else "◀️", style=discord.ButtonStyle.primary, row=1)
+            turn.callback = self.turn_to(lib.LESS_COMMON if first else lib.EVERYTHING)
+            self.add_item(turn)
 
     def turn_to(self, page: str):
         async def callback(interaction: discord.Interaction):
@@ -125,11 +133,9 @@ class ReadyView(discord.ui.View):
     def embed(self) -> discord.Embed:
         snap = self.snapshot
         if self.page == lib.WAITING:
-            text = lib.waiting_text(snap.report, self.prefix, snap.taken)
-        elif self.page == lib.EVERYTHING:
-            text = lib.everything_text(snap.report, snap.player, self.prefix)
+            text = lib.waiting_text(snap.report, self.prefix, snap.taken, self.cog.has_short)
         else:
-            text = lib.everyday_text(snap.report, snap.player, self.prefix, snap.taken)
+            text = lib.ready_text(snap.report, self.page, snap.player, self.prefix, snap.taken, self.cog.has_short)
         embed = discord.Embed(
             title=f"{discord.utils.escape_markdown(self.name)[:200]}: {TITLES[self.page]}",
             description=text,
@@ -177,6 +183,11 @@ class Ready(commands.Cog):
         if command is None or command.qualified_name != name:
             return False
         return all(c.enabled and not c.hidden for c in (command, *command.parents))
+
+    def has_short(self, activity: lib.Activity) -> bool:
+        """The shorthand really runs this command on the running bot."""
+        command = self.bot.get_command(activity.short)
+        return command is not None and command.qualified_name == activity.command
 
     # ---- reading (never writing) -----------------------------------------------------------------
 
@@ -267,7 +278,7 @@ class Ready(commands.Cog):
     @locale_doc
     async def ready(self, ctx, page: str = ""):
         _(
-            """`[page]` - `all` for every command that is ready, `cooldowns` for what is on cooldown or locked
+            """`[page]` - `all` for every command, `more` for the less common ones, `cooldowns` for what is on cooldown or locked
 
             Shows the everyday commands your character can use right now, with a few words on each, and when the others come back. The list fits your level, class, god, guild, marriage and pets.
 

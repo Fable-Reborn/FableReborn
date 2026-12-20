@@ -113,6 +113,18 @@ class TheListMatchesTheSource(unittest.TestCase):
             users = [c for c in COMMANDS if c["parent"] is None and word in (c["name"], *c["aliases"])]
             self.assertEqual(users, mine, word)
 
+    def test_shorthands_are_real_aliases_of_that_command(self):
+        for activity in lib.ACTIVITIES:
+            if activity.short is None:
+                continue
+            full, short = activity.command.split(), activity.short.split()
+            self.assertEqual(len(full), len(short), activity.command)
+            for depth in range(1, len(full) + 1):
+                words = {full[depth - 1]}
+                for command in self.one(" ".join(full[:depth])):
+                    words |= set(command["aliases"])
+                self.assertIn(short[depth - 1], words, activity.short)
+
     def test_listed_once_and_follow_ups_are_listed(self):
         names = [a.command for a in lib.ACTIVITIES]
         self.assertEqual(len(names), len(set(names)))
@@ -169,7 +181,7 @@ def locked(r):
 class Rules(unittest.TestCase):
     def test_a_new_player_sees_a_short_everyday_list(self):
         r = report(player())
-        text = lib.everyday_text(r, player(), "$", 0)
+        text = lib.ready_text(r, lib.EVERYDAY, player(), "$", 0)
         for name in ("class", "adventure 1", "pve", "battletower start", "daily", "cratesdaily", "boosterdaily"):
             self.assertIn(f"`${name}`", text)
         for name in ("tournament", "gauntlet set", "steal", "pray", "pets feed", "date", "status"):
@@ -246,11 +258,29 @@ class Rules(unittest.TestCase):
                    classes=["Assassin", "Squire"], god="Elysia", guild=1, guildrank="Leader", marriage=5, tier=4)
         waits = {a.command: 100 for a in lib.ACTIVITIES}
         for prefix in ("$", "@A Very Long Bot Name " * 5):
-            for text in (lib.everyday_text(report(p), p, prefix, 2e9), lib.everything_text(report(p), p, prefix),
+            for text in (*(lib.ready_text(report(p, w), page, p, prefix, 2e9) for page in lib.ON_PAGE for w in ({}, waits)),
                          lib.waiting_text(report(p, waits), prefix, 2e9), lib.waiting_text(report(player()), prefix, 2e9)):
                 self.assertLessEqual(len(text), 4096)
-        self.assertIn("more", lib.everything_text(report(p), p, "@A Very Long Bot Name " * 5))
-        self.assertNotIn("…and", lib.everything_text(report(p), p, "$"))
+        self.assertIn("…and", lib.ready_text(report(p), lib.EVERYTHING, p, "@A Very Long Bot Name " * 9, 0))
+        for prefix in ("$", "$alt "):
+            for page in lib.ON_PAGE:
+                self.assertNotIn("…and", lib.ready_text(report(p), page, p, prefix, 0))
+
+    def test_each_command_is_on_one_page_of_everything(self):
+        for a in lib.ACTIVITIES:
+            self.assertFalse(a.everyday and a.rare, a.command)
+        strong = player(40, classes=["Mugger", "Squire"], race="Elf", cv=1)
+        first, second = (lib.ready_text(report(strong, {"rift enter": 60, "pve": 60}), page, strong, "$", 0)
+                         for page in (lib.EVERYTHING, lib.LESS_COMMON))
+        self.assertIn("`$rift enter` <t:", second)
+        self.assertNotIn("rift enter", first)
+        self.assertIn("`$pve` <t:", first)
+        self.assertNotIn("pve", second)
+
+    def test_shorthand_is_shown_only_when_it_works(self):
+        a = next(a for a in lib.ACTIVITIES if a.command == "battletower fight")
+        self.assertEqual(lib.call(a, "$", player(), lambda _: True), "`$battletower fight` (`$bt fight`)")
+        self.assertEqual(lib.call(a, "$", player(), lambda _: False), "`$battletower fight`")
 
 
 # ---- the cog -----------------------------------------------------------------------------------
@@ -313,6 +343,7 @@ def make_bot(missing=()):
     def get_command(name):
         if name in missing:
             return None
+        name = next((a.command for a in lib.ACTIVITIES if a.short == name), name)
         return SimpleNamespace(qualified_name=name, enabled=True, hidden=False, parents=[])
 
     return SimpleNamespace(pool=FakePool(), redis=FakeRedis(), get_command=get_command, get_cog=lambda name: None,
@@ -382,7 +413,7 @@ class TheCommand(unittest.TestCase):
     def test_pages_by_word(self):
         bot = make_bot(missing=("rift enter",))
         bot.pool.profiles[MAIN] = PROFILE
-        self.assertIn("`$tournament [prize]`", self.run_ready(bot, FakeCtx(MAIN), "ALL")[1]["embed"].description)
+        self.assertIn("`$tournament [prize]`", self.run_ready(bot, FakeCtx(MAIN), "MORE")[1]["embed"].description)
         self.assertIn("Not open to you yet", self.run_ready(bot, FakeCtx(MAIN), "cds")[1]["embed"].description)
         self.assertIn("`$daily`", self.run_ready(bot, FakeCtx(MAIN), "nonsense")[1]["embed"].description)
 
@@ -391,10 +422,10 @@ class TheCommand(unittest.TestCase):
         bot.pool.profiles[MAIN] = PROFILE
         bot.redis.keys = {f"adv:{MAIN}": (b"3", cog_module.ADVENTURE_GRACE + 500)}
         text = self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description
-        self.assertIn("`$status` <t:", text)
+        self.assertIn("`$status` (`$s`) <t:", text)
         self.assertNotIn("`$adventure", text)
         bot.redis.keys = {f"adv:{MAIN}": (b"3", cog_module.ADVENTURE_GRACE - 5)}
-        self.assertIn("`$status` collect", self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description)
+        self.assertIn("`$status` (`$s`): collect", self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description)
 
     def test_guild_cooldown_and_adventure(self):
         bot = make_bot(missing=("rift enter",))
@@ -403,7 +434,7 @@ class TheCommand(unittest.TestCase):
         self.assertIn("`$guild adventure` <t:", self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description)
         ends = (datetime.utcnow() - timedelta(minutes=1)).isoformat()
         bot.redis.keys["guildadv:7"] = (json.dumps({"end_time": ends}).encode(), DAY)
-        self.assertIn("`$guild status` collect", self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description)
+        self.assertIn("`$guild status`: collect", self.run_ready(bot, FakeCtx(MAIN))[1]["embed"].description)
 
     def test_rift_run_this_week(self):
         try:
@@ -412,11 +443,11 @@ class TheCommand(unittest.TestCase):
             self.skipTest(str(error))
         bot = make_bot()
         bot.pool.profiles[MAIN] = {**PROFILE, "xp": levels[30]}
-        self.assertIn("`$rift enter`", self.run_ready(bot, FakeCtx(MAIN), "all")[1]["embed"].description)
+        self.assertIn("`$rift enter`", self.run_ready(bot, FakeCtx(MAIN), "more")[1]["embed"].description)
         bot.pool.facts[MAIN] = {"rift": {current_rift_week(): False}}
         self.assertIn("`$rift enter` <t:", self.run_ready(bot, FakeCtx(MAIN), "cooldowns")[1]["embed"].description)
         bot.pool.facts[MAIN] = {"rift": {current_rift_week(): True}}
-        self.assertIn("`$rift enter`", self.run_ready(bot, FakeCtx(MAIN), "all")[1]["embed"].description)
+        self.assertIn("`$rift enter`", self.run_ready(bot, FakeCtx(MAIN), "more")[1]["embed"].description)
 
     def test_alt_list_is_the_alts_and_only_the_two_of_them_can_press(self):
         async def scenario():
@@ -440,6 +471,10 @@ class TheCommand(unittest.TestCase):
             # A quick press reuses what was read; a later one reads the alt again, not the main.
             await press(view, MAIN, "Everything")
             self.assertEqual(bot.redis.trips, trips)
+            pressed = await press(view, MAIN, "Less common commands")
+            self.assertIn("`$alt tournament", pressed.edits[-1]["embed"].description)
+            pressed = await press(view, MAIN, "Back to page 1")
+            self.assertIn("`$alt adventure 1` (`$alt a`)", pressed.edits[-1]["embed"].description)
             view.snapshot.taken = time.time() - 60
             bot.redis.keys[f"cd:{ALT}:steal"] = (b"", 70)
             pressed = await press(view, MAIN, "Cooldowns and locked")

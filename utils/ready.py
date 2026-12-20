@@ -1,7 +1,7 @@
 """What `$ready` lists, who each command is for, and how the pages read.
 
 ACTIVITIES is a hand-picked list of gameplay commands; the `everyday` ones are the short list `$ready`
-opens on. `scope` and `key` say where a command keeps its cooldown: `cd:<user>:<key>`,
+opens on, and the `rare` ones the second page of everything. `scope` and `key` say where a command keeps its cooldown: `cd:<user>:<key>`,
 `guildcd:<guild>:<key>`, or (scope None) no cooldown of its own. tests/test_ready.py checks every entry
 against the command's decorators, so a renamed command or a moved cooldown fails there instead of
 showing a wrong answer.
@@ -25,7 +25,8 @@ JURY_LEVEL, JURY_PRESTIGE = 50, 5     # same as JURY_TOWER_* in cogs/battles
 SECOND_CLASS_LEVEL = 12
 RIFT_LEVEL = 30                       # the easiest difficulty in cogs/rift
 DESCRIPTION_LIMIT = 4096
-EVERYDAY, EVERYTHING, WAITING = "everyday", "everything", "waiting"     # the three pages
+# The pages. LESS_COMMON is the second page of everything.
+EVERYDAY, EVERYTHING, LESS_COMMON, WAITING = "everyday", "everything", "less common", "waiting"
 
 
 class Unknown(Exception):
@@ -102,13 +103,16 @@ def guild_adventure(p: Player):
     return officer(p) or when(not p.guild_adventure)
 
 
+EQUIP_A_PET = "an equipped pet, from `{p}pets equip <id>`"
+
+
 def pet_ready(p: Player):
     """The pet commands act on the equipped pet, or on your only pet."""
     pets = p.fact("pets")
     if not pets["total"]:
         return "a pet: eggs drop in `{p}pve`"
     if not pets["equipped"] and pets["total"] != 1:
-        return "an equipped pet, from `{p}pets equip <id>`"
+        return EQUIP_A_PET
     home = pets["equipped_home"] if pets["equipped"] else pets["home"]
     return when(home > 0, "your pet back from daycare")
 
@@ -164,6 +168,8 @@ class Activity:
     usage: str = ""
     after: tuple[str, ...] = ()       # commands that must be off cooldown too
     everyday: bool = False            # on the short list
+    rare: bool = False                # on the second page of everything
+    short: str | None = None          # the shorthand players use for it, e.g. "bt fight"
 
     @property
     def cooldown(self) -> tuple[str, str] | None:
@@ -174,59 +180,72 @@ GROUPS: tuple[tuple[str, tuple[Activity, ...]], ...] = (
     ("⭐ Your character", (
         Activity("class", "pick a class, the first pick is free", pick_class, everyday=True),
         Activity("race", "pick your race, the first pick is free",
-                 lambda p: when(p.race == "Human" and p.cv == -1)),
+                 lambda p: when(p.race == "Human" and p.cv == -1), rare=True),
         Activity("follow", "choose a god, it changes your luck",
-                 lambda p: when(not p.god and p.reset_points >= 0)),
+                 lambda p: when(not p.god and p.reset_points >= 0), rare=True),
     )),
     ("🗺️ Adventures", (
         Activity("status", "collect your finished adventure", lambda p: when(p.adventure is not None),
-                 scope=None, everyday=True),
+                 scope=None, everyday=True, short="s"),
         Activity("adventure", "go on a timed adventure for gold, XP and items",
-                 lambda p: when(p.adventure is None), scope=None, usage="<1-{max_adventure}>", everyday=True),
-        Activity("activeadventure", "explore a maze for treasure"),
+                 lambda p: when(p.adventure is None), scope=None, usage="<1-{max_adventure}>", everyday=True,
+                 short="a"),
+        Activity("activeadventure", "explore a maze for treasure", short="aa"),
         Activity("quests", "see your quests and pick up new ones", scope=None),
+        Activity("bounties", "see the bounty board and your progress", scope=None, short="bounty"),
+        Activity("trivia", "answer a trivia question, just for fun", scope=None, rare=True, short="tr"),
     )),
     ("⚔️ Fighting", (
         Activity("pve", "fight a monster for XP, and maybe an egg", everyday=True),
         Activity("scout", "peek at your next monster and reroll it", class_line(Ranger, "Ranger"), after=("pve",)),
         Activity("battletower start", "begin climbing the Battle Tower",
-                 lambda p: when(not p.fact("battletower")), scope=None, everyday=True),
+                 lambda p: when(not p.fact("battletower")), scope=None, everyday=True, short="bt start"),
         Activity("battletower fight", "fight your current Battle Tower floor",
-                 lambda p: when(bool(p.fact("battletower"))), everyday=True),
-        Activity("jurytower start", "begin the Jury Tower", jury_tower(False), scope=None),
-        Activity("jurytower fight", "fight your current Jury Tower floor", jury_tower(True)),
+                 lambda p: when(bool(p.fact("battletower"))), everyday=True, short="bt fight"),
+        Activity("jurytower start", "begin the Jury Tower", jury_tower(False), scope=None,
+                 short="jt start", rare=True),
+        Activity("jurytower fight", "fight your current Jury Tower floor", jury_tower(True), short="jt fight"),
         Activity("rift enter", "your one Rift run this week",
-                 lambda p: when(p.level >= RIFT_LEVEL, f"level {RIFT_LEVEL}"), scope=None),
+                 lambda p: when(p.level >= RIFT_LEVEL, f"level {RIFT_LEVEL}"), scope=None, rare=True),
         Activity("gauntlet set", "save your defense so you can join the Gauntlet",
-                 lambda p: when(not p.fact("gauntlet")), scope=None),
+                 lambda p: when(not p.fact("gauntlet")), scope=None, rare=True),
         Activity("gauntlet attack", "attack another player's saved defense",
                  lambda p: when(bool(p.fact("gauntlet")))),
-        Activity("dragonchallenge party", "take on the Ice Dragon with up to 3 others"),
-        Activity("couples_battletower start", "climb a tower with your partner", married),
+        Activity("dragonchallenge party", "take on the Ice Dragon with up to 3 others", short="d p"),
+        Activity("couples_battletower start", "climb a tower with your partner", married,
+                 short="cbt start", rare=True),
         Activity("battle", "quick arena fight, with a bet if you like", usage="[gold]"),
         Activity("raidbattle", "fight another player with your full build"),
-        Activity("tournament", "host a tournament", usage="[prize]"),
+        Activity("tournament", "host a tournament", usage="[prize]", rare=True),
+        Activity("raidtournament", "host a tournament fought with full builds", usage="[prize]", rare=True),
+        Activity("juggernaut", "host a fight of everyone against one Juggernaut", usage="[prize]", rare=True),
+        Activity("petstournament", "host a tournament for pets",
+                 lambda p: pet_ready(p) or when(p.fact("pets")["equipped"] > 0, EQUIP_A_PET),
+                 usage="[prize]", rare=True),
     )),
     ("📅 Daily and regular rewards", (
         Activity("daily", "your daily reward", everyday=True),
-        Activity("cratesdaily", "free crates every 12 hours", everyday=True),
+        Activity("cratesdaily", "free crates every 12 hours", everyday=True, short="vote"),
         Activity("boosterdaily", "a free booster every day", everyday=True),
         Activity("pray", "pray for favor, once a day", has_god, everyday=True),
         Activity("redeemweapontokens", "5 weapon tokens every 32 days",
-                 lambda p: when(p.tier >= 1, "being a supporter or server booster")),
+                 lambda p: when(p.tier >= 1, "being a supporter or server booster"), short="redeemtokens", rare=True),
     )),
     ("💰 Gold and class skills", (
         Activity("steal", "try to steal gold from a random player", class_line(Thief, "Thief"), everyday=True),
         Activity("bless", "give another player bonus adventure XP", class_line(Paladin, "Paladin"),
-                 usage="@player", everyday=True),
+                 usage="@player", everyday=True, short="bl"),
         Activity("gift", "send another player a gift crate", lambda p: when(p.in_line(SantasHelper)),
-                 usage="@player"),
+                 usage="@player", rare=True),
         Activity("exchange", "turn your loot into gold or XP", lambda p: when(p.fact("loot") > 0),
-                 key="sacrificeexchange"),
+                 key="sacrificeexchange", short="ex"),
         Activity("sacrifice", "give your loot to your god for favor",
                  lambda p: when(p.fact("loot") > 0 and bool(p.god))),
         Activity("trader", "see what the Trader is selling",
                  lambda p: when(p.fact("trader"), "better faction standing with the Trader")),
+        Activity("merge", "improve an item by using up a similar one", usage="<item id> <item id>", rare=True),
+        Activity("upgradeweapon", "pay gold to raise an item's stat by 1", usage="<item id>", rare=True,
+                 short="upgrade"),
     )),
     ("🐾 Pets", (
         Activity("pets feed", "feed your pet (costs gold)", pet_ready, everyday=True),
@@ -237,8 +256,8 @@ GROUPS: tuple[tuple[str, tuple[Activity, ...]], ...] = (
     )),
     ("❤️ Family", (
         Activity("date", "take your partner out", married, everyday=True),
-        Activity("familyevent", "see what your children get up to", has_children, everyday=True),
-        Activity("child", "try for a child", married),
+        Activity("familyevent", "see what your children get up to", has_children, everyday=True, short="fe"),
+        Activity("child", "try for a child", married, rare=True),
     )),
     ("🏰 Guild", (
         Activity("guild status", "collect your guild's finished adventure",
@@ -246,16 +265,17 @@ GROUPS: tuple[tuple[str, tuple[Activity, ...]], ...] = (
         Activity("guild adventure", "start a guild adventure for guild gold", guild_adventure, scope="guild",
                  everyday=True),
         Activity("guild battle", "challenge another guild", officer, scope="guild",
-                 usage="@officer <gold> <fighters>"),
+                 usage="@officer <gold> <fighters>", rare=True),
     )),
     ("🔮 Soulforge", (
-        Activity("splice", "fuse two pets into a new one", splice, usage="<pet id> <pet id>"),
+        Activity("splice", "fuse two pets into a new one", splice, usage="<pet id> <pet id>", rare=True),
         Activity("defendforge", "defend your Soulforge, it's under attack",
-                 forge_needs(lambda f: bool(f.get("divine_intervention_pending")))),
+                 forge_needs(lambda f: bool(f.get("divine_intervention_pending"))), rare=True),
         Activity("repairforge", "repair your Soulforge (costs gold)",
-                 forge_needs(lambda f: (f.get("forge_condition") or 0) < 100)),
+                 forge_needs(lambda f: (f.get("forge_condition") or 0) < 100), rare=True),
         Activity("eidolithmask", "spend an Eidolith Shard to hide your Soulforge from the gods",
-                 forge_needs(lambda f: (f.get("divine_attention") or 0) > 0 and (f.get("shards_collected") or 0) > 0)),
+                 forge_needs(lambda f: (f.get("divine_attention") or 0) > 0 and (f.get("shards_collected") or 0) > 0),
+                 rare=True),
     )),
 )
 ACTIVITIES: tuple[Activity, ...] = tuple(a for _, group in GROUPS for a in group)
@@ -328,15 +348,22 @@ def fit(lines: list[str], limit: int = DESCRIPTION_LIMIT) -> str:
     return "\n".join([*kept, f"…and {left} more"])
 
 
+HasShort = Callable[[Activity], bool]      # whether the running bot knows this command's shorthand
+
+
 def bare(activity: Activity, prefix: str) -> str:
     return f"`{prefix}{activity.command}`"
 
 
-def call(activity: Activity, prefix: str, player: Player) -> str:
-    """The command with what to type after it."""
+def shorthand(activity: Activity, prefix: str, has_short: HasShort) -> str:
+    return f" (`{prefix}{activity.short}`)" if activity.short and has_short(activity) else ""
+
+
+def call(activity: Activity, prefix: str, player: Player, has_short: HasShort) -> str:
+    """The command with what to type after it, then its shorthand if it has one."""
     usage = activity.usage.replace("{max_adventure}", str(max(1, min(player.level, MAX_ADVENTURE))))
     usage = usage.replace("<1-1>", "1")
-    return f"`{prefix}{activity.command}{' ' + usage if usage else ''}`"
+    return f"`{prefix}{activity.command}{' ' + usage if usage else ''}`{shorthand(activity, prefix, has_short)}"
 
 
 def when_text(seconds: float, now: float) -> str:
@@ -344,34 +371,37 @@ def when_text(seconds: float, now: float) -> str:
     return "no end time set" if math.isinf(seconds) else f"<t:{math.ceil(now + seconds)}:R>"
 
 
-def ready_lines(groups, player: Player, prefix: str) -> list[str]:
+def cooling_lines(cooling, prefix: str, now: float, has_short: HasShort) -> list[str]:
+    return [f"{bare(a, prefix)}{shorthand(a, prefix, has_short)} {when_text(seconds, now)}" for seconds, a in cooling]
+
+
+ON_PAGE: dict[str, Callable[[Activity], bool]] = {
+    EVERYDAY: lambda a: a.everyday,
+    EVERYTHING: lambda a: not a.rare,
+    LESS_COMMON: lambda a: a.rare,
+}
+
+
+def ready_text(report: Report, page: str, player: Player, prefix: str, now: float,
+               has_short: HasShort = lambda activity: True) -> str:
+    """The page's commands that are ready, by group, then the ones coming back."""
+    shown = ON_PAGE[page]
     lines = []
-    for title, group in groups:
-        lines += [""] if lines else []
-        lines += [f"**{title}**", *(f"{call(a, prefix, player)} {a.what}" for a in group)]
-    return lines or ["Nothing is ready right now."]
-
-
-def cooling_lines(cooling, prefix: str, now: float) -> list[str]:
-    return [f"{bare(a, prefix)} {when_text(seconds, now)}" for seconds, a in cooling]
-
-
-def everyday_text(report: Report, player: Player, prefix: str, now: float) -> str:
-    """The short list: everyday commands that are ready, then the everyday ones coming back."""
-    groups = [(title, [a for a in group if a.everyday]) for title, group in report.ready]
-    lines = ready_lines([(title, group) for title, group in groups if group], player, prefix)
-    cooling = [(seconds, a) for seconds, a in report.cooling if a.everyday]
+    for title, group in report.ready:
+        group = [a for a in group if shown(a)]
+        if group:
+            lines += [""] if lines else []
+            lines += [f"**{title}**", *(f"{call(a, prefix, player, has_short)}: {a.what}" for a in group)]
+    lines = lines or ["Nothing here is ready right now."]
+    cooling = [(seconds, a) for seconds, a in report.cooling if shown(a)]
     if cooling:
-        lines += ["", "**⏳ Coming back**", *cooling_lines(cooling, prefix, now)]
+        lines += ["", "**⏳ Coming back**", *cooling_lines(cooling, prefix, now, has_short)]
     return fit(lines)
 
 
-def everything_text(report: Report, player: Player, prefix: str) -> str:
-    return fit(ready_lines(report.ready, player, prefix))
-
-
-def waiting_text(report: Report, prefix: str, now: float) -> str:
-    lines = ["**⏳ On cooldown**", *(cooling_lines(report.cooling, prefix, now) or ["Nothing."])]
+def waiting_text(report: Report, prefix: str, now: float,
+                 has_short: HasShort = lambda activity: True) -> str:
+    lines = ["**⏳ On cooldown**", *(cooling_lines(report.cooling, prefix, now, has_short) or ["Nothing."])]
     if report.locked:
         lines += ["", "**🔒 Not open to you yet**"]
         for needs, group in report.locked:
