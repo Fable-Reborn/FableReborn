@@ -38,6 +38,7 @@ EXTRA_COGS = (
     "cogs.supporterboard",  # Hall of Supporters: $supporters setup #channel, refreshed hourly
     "cogs.gm_events",    # GM silent (sealed-bid) auctions and raffles: $gmsilent, $gmraffle, $raffle buy
     "cogs.notes",        # players' private notebooks: $notes create/add/view/edit/append/rename/delete/search
+    "cogs.ready",        # $ready / $rdy: what a player can do right now
     "cogs.christmasevent",  # Christmas test: $calendar, $presents, $krampus. Boosters channel and tester roles only
 )
 # Quest campaigns, faction-aware conversations and shops share the Factions service, so it loads

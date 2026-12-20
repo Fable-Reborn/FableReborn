@@ -927,6 +927,7 @@ class Help(commands.Cog):
                     "Store",
                     "Vote",
                     "Miscellaneous",
+                    "Ready",
                     "Help",
                 ],
             },
