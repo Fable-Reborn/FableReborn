@@ -21,7 +21,7 @@ from utils.checks import is_gm
 
 from .. import common, store
 from ..common import acting_ids, can_play, ctx_can_play, denied_text, owner_check
-from . import logic
+from . import flavor, logic
 from .art import render_boss
 from .logic import BossError, BossState, TEAM_NAMES
 
@@ -136,6 +136,8 @@ class ChristmasBoss(commands.Cog):
         self.status_message_id: int | None = None  # the hourly status post in the status channel
         self.devoted_claims: dict = {}  # user_id -> crate kind they picked
         self.round_log: list = []  # short lines about the last few rounds, for the live post
+        self.story: list = []  # what happened in the latest round, told as a story, for the live post
+        self.recent_lines: list = []  # story lines used lately, so they don't repeat
         self.dirty = False  # unsaved changes; the save loop writes them every 30 seconds
 
     # ---- saving ---------------------------------------------------------------
@@ -158,6 +160,8 @@ class ChristmasBoss(commands.Cog):
             self.gather_message_id = data.get("gather_message_id")
             self.fight_message_id = data.get("fight_message_id")
             self.status_message_id = data.get("status_message_id")
+            self.round_log = list(data.get("round_log") or [])
+            self.story = list(data.get("story") or [])
             log.info("Krampus: loaded (%s, %s HP, %s players)", self.state.phase, self.state.hp, len(self.state.teams))
         self.devoted_claims = await store.load_devoted_claims(pool)
         self.autosave.start()
@@ -186,6 +190,8 @@ class ChristmasBoss(commands.Cog):
             "gather_message_id": self.gather_message_id,
             "fight_message_id": self.fight_message_id,
             "status_message_id": self.status_message_id,
+            "round_log": self.round_log[-6:],
+            "story": self.story,
         }
         try:
             await store.save_state(pool, "krampus", data)
@@ -246,7 +252,8 @@ class ChristmasBoss(commands.Cog):
         elif state.phase == "final":
             embed.add_field(
                 name="Fight",
-                value=f"Round **{state.round}/{logic.FINALE_ROUNDS}** · **{len(state.joined)}** fighters · **{state.hp:,}** HP left",
+                value=f"Round **{state.round}/{logic.FINALE_ROUNDS}** · **{len(state.joined)}** fighters · **{state.hp:,}** HP left"
+                + (" 🔥" if state.phase == "final" and state.hp <= state.weak_hp * 0.25 else ""),
                 inline=False,
             )
         elif state.phase in ("ticking", "vulnerable"):
@@ -499,26 +506,89 @@ class ChristmasBoss(commands.Cog):
             f"It starts <t:{int(self.state.gather_ends)}:R> and plays itself: you strike every round."
         )
 
+    def _rally_line(self) -> str:
+        """'🍪 Gingerbread Guard is outnumbered 27-21 and strikes 29% harder!' or empty when even."""
+        sizes = logic.team_sizes(self.state)
+        lines = []
+        for name, multiplier in self.state.rally.items():
+            if multiplier > 1.0 and sizes.get(name):
+                other = max(sizes.values())
+                lines.append(f"{TEAM_EMOJI[name]} **{name}** is outnumbered {other}-{sizes[name]} and strikes "
+                             f"**{round((multiplier - 1) * 100)}%** harder!")
+        return "\n".join(lines)
+
+    def _tug_line(self) -> str:
+        """❄️ 54% 🟦🟦🟦🟦🟦🟫🟫🟫🟫🟫 46% 🍪: the finale damage race, readable on a phone."""
+        first, second = TEAM_NAMES
+        a, b = (self.state.final_damage.get(name, 0) for name in TEAM_NAMES)
+        share = a / (a + b) if a + b else 0.5
+        blocks = max(0, min(10, round(share * 10)))
+        bar = "🟦" * blocks + "🟫" * (10 - blocks)
+        left = round(share * 100)
+        if a == b:
+            lead = "Dead even!"
+        else:
+            ahead = first if a > b else second
+            lead = f"{TEAM_EMOJI[ahead]} **{ahead}** lead by **{abs(a - b):,}**"
+        return f"{TEAM_EMOJI[first]} **{left}%** {bar} **{100 - left}%** {TEAM_EMOJI[second]}\n{lead}"
+
     def _fight_embed(self, result: dict | None = None) -> tuple:
         embed, file = self._embed()
         embed.title = f"⚔️ Krampus Finale · Round {self.state.round}/{logic.FINALE_ROUNDS}"
-        totals = " · ".join(f"{TEAM_EMOJI[name]} {self.state.final_damage.get(name, 0):,}" for name in TEAM_NAMES)
-        embed.add_field(name="Finale damage", value=totals, inline=False)
+        if self.story:
+            embed.description = "\n".join(self.story)[:4000]
+        embed.add_field(name="Tug of war", value=self._tug_line(), inline=False)
+        rally = self._rally_line()
+        if rally:
+            embed.add_field(name="Outnumbered rally", value=rally, inline=False)
         if self.round_log:
             embed.add_field(name="Last rounds", value="\n".join(self.round_log[-4:])[:1024], inline=False)
-        if self.state.chained:
+        if self.state.chained and self.state.phase == "final":
             chained = ", ".join(f"<@{user}>" for user in self.state.chained[:10])
-            embed.add_field(name="⛓️ In chains next round", value=chained, inline=False)
+            more = len(self.state.chained) - 10
+            embed.add_field(name="🎒 Stuffed in the sack next round", value=chained + (f" +{more} more" if more > 0 else ""), inline=False)
         return embed, file
 
     def _round_line(self, result: dict) -> str:
         top_user, top_damage = result["top"]
         line = f"**R{result['round']}**: {result['fighters']} struck for **{result['damage']:,}**"
         if top_user is not None:
-            line += f" · top hit <@{top_user}> **{top_damage}**"
+            name = flavor.hit_name(result.get("top_crit", False), logic.shard_bonus(self.state, top_user) > 0)
+            line += f" · {name} <@{top_user}> **{top_damage}**"
+        if result.get("crits"):
+            line += f" · 🍭×{result['crits']}"
+        if result.get("event"):
+            line += f" · {flavor.EVENTS[result['event']][0]}"
         if result["chained"]:
-            line += f" · ⛓️ {len(result['chained'])} chained"
+            line += f" · 🎒 {len(result['chained'])}"
         return line
+
+    def _narrate(self, result: dict) -> list:
+        """The story of one round: any event, a lead change, a line of action, Krampus's taunt."""
+        lines = []
+        event = result.get("event")
+        if event:
+            title, text = flavor.EVENTS[event]
+            lines.append(f"{title} {text}")
+            if event == "naughty" and result.get("naughty"):
+                lines.append("📜 On the list: " + ", ".join(f"<@{u}>" for u in result["naughty"]))
+            if event == "miracle" and result.get("freed"):
+                lines.append(f"✨ {len(result['freed'])} fighter{'s' if len(result['freed']) != 1 else ''} burst out of the sack!")
+        if result.get("lead_changed") and result.get("leader"):
+            lead = flavor.pick(self.rng, flavor.LEAD_CHANGE, self.recent_lines)
+            lines.append(lead.format(team=f"{TEAM_EMOJI[result['leader']]} {result['leader']}"))
+        elif result.get("finisher") is None:
+            top_user = result["top"][0]
+            team = self.state.teams.get(top_user) if top_user is not None else None
+            if team is None or self.rng.random() < 0.25:
+                lines.append(flavor.pick(self.rng, flavor.KRAMPUS_LINES, self.recent_lines))
+            else:
+                line = flavor.pick(self.rng, flavor.TEAM_LINES[team], self.recent_lines)
+                lines.append(line.format(who=f"<@{top_user}>"))
+        if result.get("crossed") and result.get("finisher") is None:
+            mark = min(result["crossed"])
+            lines.append(flavor.pick(self.rng, flavor.TAUNTS[mark], self.recent_lines))
+        return lines
 
     async def _run_finale(self) -> None:
         """Runs the finale from wherever it is: the gathering, then the rounds, then the payout."""
@@ -566,7 +636,8 @@ class ChristmasBoss(commands.Cog):
             embed, file = self._fight_embed()
             try:
                 fight = await channel.send(
-                    f"⚔️ **The fight begins!** {fighters} fighter{'s' if fighters != 1 else ''} take on Krampus.",
+                    f"⚔️ **The fight begins!** {fighters} fighter{'s' if fighters != 1 else ''} take on Krampus."
+                    + (f"\n{self._rally_line()}" if self._rally_line() else ""),
                     embed=embed, file=file, allowed_mentions=discord.AllowedMentions.none(),
                 )
                 self.fight_message_id = fight.id
@@ -580,8 +651,12 @@ class ChristmasBoss(commands.Cog):
             await asyncio.sleep(logic.ROUND_SECONDS)
             result = logic.play_round(self.state, self.rng)
             self.round_log.append(self._round_line(result))
+            self.story = self._narrate(result)
             if result["finisher"] is not None:
                 self.round_log.append(f"💥 <@{result['finisher']}> landed the final blow!")
+                self.story.append(flavor.pick(self.rng, flavor.FINAL_BLOW, self.recent_lines).format(who=result["finisher"]))
+            elif self.state.phase == "escaped":
+                self.story.append(flavor.pick(self.rng, flavor.ESCAPE, self.recent_lines))
             await self.save()
             message = await self._fetch(channel, self.fight_message_id)
             if message is not None:
@@ -590,6 +665,12 @@ class ChristmasBoss(commands.Cog):
                     await message.edit(embed=embed, attachments=[file])
                 except discord.HTTPException:
                     log.warning("Krampus: could not update the fight", exc_info=True)
+            if self.state.phase in logic.ENDED and channel is not None:
+                # The big finish gets its own message, before the results.
+                try:
+                    await channel.send(self.story[-1], allowed_mentions=discord.AllowedMentions.none())
+                except (discord.HTTPException, IndexError):
+                    log.warning("Krampus: could not post the finish", exc_info=True)
 
     async def _finish(self) -> None:
         if self.state.rewards_granted:
@@ -755,7 +836,7 @@ class ChristmasBoss(commands.Cog):
         except BossError as error:
             return await ctx.send(str(error))
         self.finale_channel_id = channel.id
-        self.round_log = []
+        self.round_log, self.story = [], []
         role = self._ping_role(getattr(channel, "guild", None))
         ping = f"{role.mention} " if role is not None else ""
         embed, file = self._embed()
@@ -764,7 +845,7 @@ class ChristmasBoss(commands.Cog):
             f"(**{len(self.state.joined)}** fighters). Not on a team yet? Press **Join the fight** (or `$krampus join`) "
             f"in the next {logic.GATHER_MINUTES} minutes. Then the fight plays itself over "
             f"{logic.FINALE_ROUNDS} rounds: every fighter strikes every round, and Krampus chains a few "
-            "fighters each round so they sit out the next one.",
+            "fighters each round so they sit out the next one. A team with fewer fighters strikes harder to make up for it.",
             embed=embed, file=file, view=JoinView(),
             allowed_mentions=discord.AllowedMentions(roles=[role] if role is not None else False, users=False, everyone=False),
         )
@@ -835,5 +916,5 @@ class ChristmasBoss(commands.Cog):
         self.sim_day_offset = 0
         self.grant_log.clear()
         self.devoted_claims.clear()
-        self.round_log = []
+        self.round_log, self.story = [], []
         await ctx.send("Krampus is reset to full health.")

@@ -24,6 +24,8 @@ MIN_FINALE_HP = 8000
 # it starts. Simulated with real shard counts, he falls in round 15 or 16 of 20.
 FINALE_HP_PER_FIGHTER = 3300
 MIN_FINALE_FIGHT_HP = 3300
+# The outnumbered rally: a smaller team's strikes are scaled up by (largest team / its size), so
+# team size doesn't decide the finale. His health counts every team as if it were the largest one.
 # Most damage one player can add to the boss in one UTC day. Extra damage is not counted.
 DAILY_CAP = 300
 # Days with at least one hit that earn the devoted reward (the season runs 21 days).
@@ -35,6 +37,13 @@ GATHER_MINUTES = 15
 FINALE_ROUNDS = 20
 ROUND_SECONDS = 20
 STRIKE_DAMAGE = (100, 300)
+CRIT_ROLL = 280  # a strike rolling this or more (before bonuses) is a Candy Cane Crit; it just gets a name
+# Round events: each round has EVENT_CHANCE of one. They treat both teams the same, so they add
+# surprise without tilting the odds. Bell Toll and Blizzard cancel out on average.
+EVENT_CHANCE = 1 / 6
+ROUND_EVENTS = ("bell", "blizzard", "sack", "naughty", "miracle")
+EVENT_DAMAGE = {"bell": 1.25, "blizzard": 0.75}
+HP_MARKS = (75, 50, 25, 10)  # Krampus says something the round his finale health drops past each
 LASH_SHARE = 0.10  # share of fighters chained each round (at least one)
 # Krampus shards from golden presents add this much to a player's finale strikes, up to the cap.
 SHARD_BONUS = 0.20
@@ -72,6 +81,7 @@ class BossState:
     gather_ends: float = 0.0  # when the join window closes and the fight starts
     joined: list = field(default_factory=list)  # user ids who joined the finale, in join order
     chained: list = field(default_factory=list)  # fighters sitting out the next round
+    rally: dict = field(default_factory=dict)  # team name -> strike multiplier, set when the fight starts
     round: int = 0  # finale rounds played
     weakened_announced: bool = False  # the "he is weakened" post went out
     rewards_granted: bool = False  # set once the finale has paid out, so it can never pay twice
@@ -208,6 +218,30 @@ def shard_bonus(state: BossState, user_id: int) -> float:
     return min(SHARD_BONUS * state.shards.get(user_id, 0), SHARD_BONUS_CAP)
 
 
+def team_sizes(state: BossState) -> dict:
+    """team name -> how many fighters it has in the finale."""
+    sizes = {name: 0 for name in TEAM_NAMES}
+    for user_id in state.joined:
+        sizes[state.teams[user_id]] += 1
+    return sizes
+
+
+def rally_multipliers(state: BossState) -> dict:
+    """team name -> strike multiplier: largest team size / this team's size. 1.0 for the largest."""
+    sizes = team_sizes(state)
+    largest = max(sizes.values())
+    return {name: (largest / size if size else 1.0) for name, size in sizes.items()}
+
+
+def finale_health(state: BossState) -> int:
+    """Finale health for the fighters so far, counting every team with fighters as the largest one,
+    since the rally makes a smaller team strike as hard as the largest."""
+    sizes = team_sizes(state)
+    fighting = [size for size in sizes.values() if size]
+    effective = max(fighting) * len(fighting) if fighting else 0
+    return max(MIN_FINALE_FIGHT_HP, FINALE_HP_PER_FIGHTER * effective)
+
+
 def start_gathering(state: BossState, now: float) -> None:
     """Opens the finale's join window. Krampus must be vulnerable."""
     if state.phase != "vulnerable":
@@ -216,7 +250,7 @@ def start_gathering(state: BossState, now: float) -> None:
     state.phase = "gathering"
     # Everyone already on a team fights; Krampus's health is set from how many fighters there are.
     state.joined = sorted(state.teams)
-    state.weak_hp = max(MIN_FINALE_FIGHT_HP, FINALE_HP_PER_FIGHTER * len(state.joined))
+    state.weak_hp = finale_health(state)
     state.max_hp = state.weak_hp + season_pool(state)
     state.hp = state.weak_hp
     state.gather_ends = now + GATHER_MINUTES * 60
@@ -234,7 +268,7 @@ def join_finale(state: BossState, user_id: int) -> bool:
         return False
     state.joined.append(user_id)
     # A late fighter makes him tougher by the same amount as one who was already on a team.
-    grown = max(MIN_FINALE_FIGHT_HP, FINALE_HP_PER_FIGHTER * len(state.joined)) - state.weak_hp
+    grown = finale_health(state) - state.weak_hp
     if grown > 0:
         state.weak_hp += grown
         state.max_hp += grown
@@ -249,6 +283,7 @@ def begin_fight(state: BossState) -> None:
     state.phase = "final" if state.joined else "escaped"
     state.round = 0
     state.chained = []
+    state.rally = rally_multipliers(state)  # fixed for the whole fight
 
 
 def play_round(state: BossState, rng) -> dict:
@@ -260,37 +295,67 @@ def play_round(state: BossState, rng) -> dict:
     if state.phase != "final":
         raise BossError("The fight is not running.")
     state.round += 1
-    resting = set(state.chained)
+    event = rng.choice(ROUND_EVENTS) if rng.random() < EVENT_CHANCE else None
+    freed = list(state.chained) if event == "miracle" else []
+    resting = set() if event == "miracle" else set(state.chained)
     fighters = [user for user in state.joined if user not in resting]
     rng.shuffle(fighters)
-    total, top, finisher = 0, (None, 0), None
+    hp_before = state.hp
+    leader_before = _leader(state)
+    total, top, finisher, crits, top_crit = 0, (None, 0), None, 0, False
+    boost = EVENT_DAMAGE.get(event, 1.0)
     for user_id in fighters:
-        rolled = round(rng.randint(*STRIKE_DAMAGE) * (1 + shard_bonus(state, user_id)))
+        team = state.teams[user_id]
+        roll = rng.randint(*STRIKE_DAMAGE)
+        crits += roll >= CRIT_ROLL
+        rolled = round(roll * (1 + shard_bonus(state, user_id)) * state.rally.get(team, 1.0) * boost)
         damage = min(state.hp, rolled)
         if damage <= 0:
             break
-        team = state.teams[user_id]
         state.final_damage[team] = state.final_damage.get(team, 0) + damage
         state.player_final_damage[user_id] = state.player_final_damage.get(user_id, 0) + damage
         state.hp -= damage
         total += damage
         if damage > top[1]:
-            top = (user_id, damage)
+            top, top_crit = (user_id, damage), roll >= CRIT_ROLL
         if state.hp <= 0:
             state.hp = 0
             state.phase = "defeated"
             finisher = user_id
             break
-    chained = []
+    chained, naughty = [], []
     if state.phase == "final":
-        count = min(len(state.joined), max(1, round(len(state.joined) * LASH_SHARE)))
+        share = LASH_SHARE * (2 if event == "sack" else 1)
+        count = min(len(state.joined), max(1, round(len(state.joined) * share)))
         chained = rng.sample(state.joined, count)
+        if event == "naughty":
+            # The top hitter of EACH team goes on the list, so it never favours a side.
+            for name in TEAM_NAMES:
+                members = [u for u in state.joined if state.teams[u] == name and state.player_final_damage.get(u)]
+                if members:
+                    worst = max(members, key=lambda u: (state.player_final_damage[u], -u))
+                    naughty.append(worst)
+                    if worst not in chained:
+                        chained.append(worst)
         if state.round >= FINALE_ROUNDS:
             state.phase = "escaped"
-            chained = []
+            chained, naughty = [], []
     state.chained = chained
+    full = max(1, state.weak_hp)
+    crossed = [mark for mark in HP_MARKS if hp_before > full * mark / 100 >= state.hp]
+    leader = _leader(state)
     return {"round": state.round, "damage": total, "top": top, "chained": chained, "finisher": finisher,
-            "fighters": len(fighters)}
+            "fighters": len(fighters), "event": event, "freed": freed, "naughty": naughty, "crits": crits, "top_crit": top_crit,
+            "crossed": crossed, "leader": leader, "lead_changed": leader_before is not None and leader != leader_before,
+            "hp_share": state.hp / full}
+
+
+def _leader(state: BossState) -> str | None:
+    """The team ahead on finale damage, or None while level."""
+    first, second = (state.final_damage.get(name, 0) for name in TEAM_NAMES)
+    if first == second:
+        return None
+    return TEAM_NAMES[0] if first > second else TEAM_NAMES[1]
 
 
 def winning_team(state: BossState) -> str | None:
@@ -358,7 +423,7 @@ DEVOTED_CHOICES = ("crate:legendary", "crate:fortune", "crate:divine")
 
 _ID_MAPS = ("teams", "capped_days", "player_final_damage", "shards", "days_active")
 _PLAIN = ("hp", "max_hp", "weak_hp", "phase", "gather_ends", "round", "regular_count", "regular_units",
-          "rewards_granted", "weakened_announced", "team_damage", "final_damage", "joined", "chained")
+          "rewards_granted", "weakened_announced", "team_damage", "final_damage", "joined", "chained", "rally")
 
 
 def to_dict(state: BossState) -> dict:

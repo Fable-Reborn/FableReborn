@@ -75,9 +75,12 @@ The gate is in `common.py`. To limit the event to a channel or to roles again, s
 - The moment he is weakened, the status channel says so.
 - **The finale plays itself**, like the legendary raid:
   1. A GM runs `$krampus finale` once he is vulnerable. The bot posts in the status channel and pings the **Fablers** role. **Everyone on a team is in the fight automatically.** For **15 minutes**, players not on a team yet can press **Join the fight** (or `$krampus join`, `$alt krampus join` for alts) to get on one and fight. Joining needs a character.
-  - His finale health is set when the gathering opens: **3,300 per fighter** (`FINALE_HP_PER_FIGHTER`), and each late joiner adds 3,300 more. Simulated with real shard counts, he falls in round 15 or 16, at every server size.
+  - His finale health is set when the gathering opens: **3,300 per fighter** (`FINALE_HP_PER_FIGHTER`), counting each team as if it were as big as the largest one (see the rally below). Late joiners raise it the same way. Simulated with real shard counts, he falls around round 16 or 17.
+  - **Outnumbered rally:** when the fight starts, a smaller team's strikes are scaled up by (largest team ÷ its size). At 27 vs 21 the smaller team strikes 29% harder. So head count doesn't decide the winner: shards and luck do. The fight posts say which team is outnumbered and by how much. Simulated at 27 vs 21 with the same shards on both sides, each team wins about half the time, and the lead changes hands in about 60% of fights.
   2. Then **20 rounds**, one every **20 seconds** (about 7 minutes). Every fighter strikes each round for 100 to 300 damage, plus their shard bonus. Nobody has to click anything.
-  3. Each round Krampus **chains** 10% of the fighters (at least one). They sit out the next round.
+  3. Each round Krampus **chains** 10% of the fighters (at least one). They sit out the next round ("stuffed in the sack").
+  - **Round events** (1 round in 6): 🔔 Bell Toll (everyone +25% this round), 🌨️ Blizzard (everyone −25%), 🎒 Sack Grab (twice as many chained), 📜 Naughty List (the top hitter of *each* team is chained), ✨ Christmas Miracle (everyone in the sack fights this round). They treat both teams the same; simulated over 3,000 fights they don't change who wins or how long he lasts.
+  - **The live post tells a story**: a line of action each round (`boss/flavor.py`), Krampus taunts at 75/50/25/10% health, the round's top hit named (🍭 Candy Cane Crit, 💎 Shard-Forged Strike, 🎁 Gift-Wrapped Haymaker), a tug-of-war bar with who's leading, and the health bar going green, gold, then red. The final blow (or his escape) gets its own message before the results. All words only: nothing in `flavor.py` changes damage.
   4. One live post is edited each round: HP, finale damage per team, the last rounds and who is in chains.
   5. If he isn't down after round 20, he **escapes**. Either way the team with the most finale damage wins. A tie goes to the team with more season damage.
 - A restart during the finale picks up where it stopped: the gathering keeps its end time, and the fight continues from the round it was on.
@@ -148,6 +151,16 @@ Other cogs can add player actions with `bot.get_cog("ChristmasBoss").record_acti
 - `$elfhunt top` lists the most elves found and everyone who found Santa.
 - GMs open and close it with `$elfhunt open` / `$elfhunt close` (saved across restarts). It starts closed.
 - Built for phones: each button is one emoji or one digit, and the stats are short lines, not side-by-side fields.
+- **Prizes at the end.** A GM runs `$elfhunt award` once when the hunt ends. It closes the hunt for good, freezes the top 10 and posts them in the status channel (winners are pinged). Each winner then runs `$elfhunt claim` and picks one prize with a button. Ranking: most elves, then most boards cleared, then most Santas. The award and every pick are saved in the database (`christmas_elfhunt_prizes`), so nothing can be claimed twice, even after a restart.
+
+  | Place | Snowflakes | Plus one of |
+  |---|---|---|
+  | 🥇 1st | 3,000 | 3 Divine, 3 Fortune or 6 Legendary crates |
+  | 🥈 2nd | 2,000 | 2 Divine, 2 Fortune or 4 Legendary crates |
+  | 🥉 3rd | 1,500 | 1 Divine, 1 Fortune or 3 Legendary crates |
+  | 4th–10th | 500 | 1 Legendary, 1 Fortune or 4 Magic crates |
+
+  The numbers are `PRIZE_TIERS` in `elfhunt/logic.py`.
 - Safe to spam: one player's picks run one at a time, so a double press can't spend a pick twice. Each pick and its reward are saved in one transaction; if that fails, the pick isn't used. Players without a character can't pick. Alts have their own board (`$alt elfhunt`).
 
 Simulated over 20 days with 18 picks a day: about **2,200 snowflakes** picking at random and about **4,000** using the hints. Santa turns up for about 1 player in 4. Because of the daily limit, players who check in a few times a day get as much as grinders.
@@ -162,6 +175,7 @@ Simulated over 20 days with 18 picks a day: about **2,200 snowflakes** picking a
 | `krampus claim` | players | After the finale, players active on 15+ days pick a Legendary, Fortune or Divine crate. Once. |
 | `elfhunt` (`elves`, `elf`) | players | Your Elf Hunt board. Use `$alt elfhunt` for your alt. |
 | `elfhunt top` | anyone | Most elves found, and Santa finders. |
+| `elfhunt claim` (`prize`) | players | Top 10, after the hunt: pick your prize. Once. Use `$alt elfhunt claim` for your alt. |
 | `krampus top` (`lb`, `leaderboard`) | anyone | Leaderboard embed: team totals, top 10 damage dealers (season, or finale once it starts), your own rank, and the top 3 golden-present finders. Players are tagged but not pinged. |
 | `cs`, `cs buy <number> [amount]` | players | The Christmas shop and coal exchange, and buying by number. The shop also has a buy menu. |
 | `cs preview <number>` | players | Try a Christmas theme on your own card. Nothing is bought, granted or equipped. |
@@ -172,6 +186,7 @@ Simulated over 20 days with 18 picks a day: about **2,200 snowflakes** picking a
 | `krampus damage <amount> @player` | GM | Add damage, subject to the daily cap. |
 | `krampus finale` | GM | Once Krampus is vulnerable: pings the Fablers role in the status channel, takes fighters for 15 minutes, then plays 20 rounds and pays out by itself. |
 | `elfhunt open`, `elfhunt close` | GM | Open or close the Elf Hunt. Boards and totals are kept. |
+| `elfhunt award` | GM | End the Elf Hunt for good: freeze the top 10 and let them pick prizes. Once. |
 | `krampus status` | GM | Refresh the hourly status post now (it reposts if it was deleted). |
 | `snowflakereset` | GM | Set every player's snowflakes to 0, after a confirm button. A backup table `christmas_snowflake_backup_<time>` is saved first. |
 | `krampus rewards` | GM | Show who would win and receive what, including finale snowflakes, devoted players and how many regulars Krampus is scaled to. |
@@ -209,6 +224,7 @@ Tables are created by the cog on load (`store.py`):
 - `christmas_devoted_claims`: the crate each devoted player picked (one row per player).
 - `christmas_activity`: activity snowflakes earned per player per day, for the daily cap.
 - `christmas_elfhunt`: each player's Elf Hunt board, picks and totals.
+- `christmas_elfhunt_prizes`: each Elf Hunt winner's prize pick (one per player).
 - `christmas_event_state`: Krampus (teams, damage, shards, phase, finale progress, the status and finale post ids). Saved every 30 seconds when something changed, at every finale step, and on unload. A restart during the finale carries on.
 
 ## The Krampus pet

@@ -14,6 +14,7 @@ Saved progress
     christmas_activity         snowflakes each player earned from other activities per day (for the daily cap).
     christmas_devoted_claims   the bonus crate each devoted player picked after the finale (one per player).
     christmas_elfhunt          each player's Elf Hunt board, picks and totals, saved as JSON.
+    christmas_elfhunt_prizes   the prize each Elf Hunt top-10 player picked (one per player).
     christmas_event_state      one row per shared module (Krampus), saved as JSON.
 """
 
@@ -82,6 +83,14 @@ TABLES = (
         user_id BIGINT PRIMARY KEY,
         data JSONB NOT NULL,
         updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS christmas_elfhunt_prizes (
+        user_id BIGINT PRIMARY KEY,
+        place INTEGER NOT NULL,
+        choice TEXT NOT NULL,
+        claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
     """
@@ -287,6 +296,26 @@ async def claim_devoted(conn, user_id: int, reward: str) -> bool:
     if done is None:
         return False
     await grant(conn, user_id, reward, 1)
+    return True
+
+
+async def load_elfhunt_prizes(pool) -> dict:
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT user_id, choice FROM christmas_elfhunt_prizes;")
+    return {row["user_id"]: row["choice"] for row in rows}
+
+
+async def claim_elfhunt_prize(conn, user_id: int, place: int, choice: str, rewards) -> bool:
+    """Records an Elf Hunt prize pick and grants it, inside the caller's transaction.
+    False if the player already picked one."""
+    done = await conn.fetchval(
+        "INSERT INTO christmas_elfhunt_prizes (user_id, place, choice) VALUES ($1, $2, $3) "
+        "ON CONFLICT DO NOTHING RETURNING user_id;",
+        user_id, place, choice,
+    )
+    if done is None:
+        return False
+    await grant_all(conn, user_id, rewards)
     return True
 
 

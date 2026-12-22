@@ -41,6 +41,21 @@ STRIPES = {
     "final": ((240, 180, 50), (255, 236, 170)),
     "escaped": ((240, 180, 50), (255, 236, 170)),
 }
+# Finale bar colours by health left: above half, a quarter to half, under a quarter.
+FINALE_STRIPES = (
+    (0.5, ((46, 160, 80), (206, 242, 214))),
+    (0.25, ((240, 180, 50), (255, 236, 170))),
+    (0.0, ((214, 36, 40), (255, 196, 186))),
+)
+
+
+def _finale_stripes(share: float) -> tuple:
+    for floor, colours in FINALE_STRIPES:
+        if share > floor:
+            return colours
+    return FINALE_STRIPES[-1][1]
+
+
 SUBTITLE = {
     "ticking": "GROWING STRONGER",
     "vulnerable": "WEAKENED · AWAITING THE FINALE",
@@ -207,6 +222,9 @@ def _snowflake(draw: ImageDraw.ImageDraw, cx: float, cy: float, r: float, fill: 
 
 
 def _health_bar(image: Image.Image, hp: int, phase: str, max_hp: int = MAX_HP, weak_hp: int = VULNERABLE_HP) -> None:
+    finale = phase in ("final", "defeated", "escaped")  # these only happen in the finale
+    if finale:
+        max_hp = weak_hp  # in the finale the bar is just the finale health, draining from full
     max_hp = max(1, max_hp)
     draw = ImageDraw.Draw(image)
     inner = (BAR_LEFT + FRAME, BAR_TOP + FRAME, BAR_RIGHT - FRAME, BAR_BOTTOM - FRAME)
@@ -219,7 +237,8 @@ def _health_bar(image: Image.Image, hp: int, phase: str, max_hp: int = MAX_HP, w
     # Striped fill, clipped to a rounded shape.
     fill_w = int(inner_w * max(0.0, min(1.0, hp / max_hp)))
     if fill_w > 0 and phase in STRIPES:
-        stripes = _stripes(inner_w, inner_h, STRIPES[phase])
+        colours = _finale_stripes(hp / max_hp) if finale else STRIPES[phase]
+        stripes = _stripes(inner_w, inner_h, colours)
         # Rounded like the well, then cut off where the health ends.
         mask = Image.new("L", (inner_w, inner_h), 0)
         ImageDraw.Draw(mask).rounded_rectangle((0, 0, inner_w - 1, inner_h - 1), radius=inner_h // 2, fill=255)
@@ -247,11 +266,12 @@ def _health_bar(image: Image.Image, hp: int, phase: str, max_hp: int = MAX_HP, w
         draw.polygon([(x - 4, BAR_BOTTOM - 1), (x + 4, BAR_BOTTOM - 1), (x, BAR_BOTTOM + length)], fill=(206, 226, 248))
         x += rng.randint(18, 34)
 
-    # Weak point marker.
+    # Weak point marker (not in the finale: the whole bar is below it then).
     weak_x = BAR_LEFT + FRAME + int(inner_w * min(1.0, weak_hp / max_hp))
-    draw.line((weak_x, BAR_TOP - 2, weak_x, BAR_BOTTOM + 2), fill=GOLD, width=3)
-    draw.polygon([(weak_x, BAR_TOP - 6), (weak_x - 7, BAR_TOP - 14), (weak_x, BAR_TOP - 22), (weak_x + 7, BAR_TOP - 14)], fill=GOLD, outline=(110, 70, 10))
-    draw.text((weak_x + 12, BAR_TOP - 15), "WEAK POINT", font=font("bold", 12), fill=GOLD, anchor="lm", stroke_width=2, stroke_fill=SHADOW)
+    if not finale:
+        draw.line((weak_x, BAR_TOP - 2, weak_x, BAR_BOTTOM + 2), fill=GOLD, width=3)
+        draw.polygon([(weak_x, BAR_TOP - 6), (weak_x - 7, BAR_TOP - 14), (weak_x, BAR_TOP - 22), (weak_x + 7, BAR_TOP - 14)], fill=GOLD, outline=(110, 70, 10))
+        draw.text((weak_x + 12, BAR_TOP - 15), "WEAK POINT", font=font("bold", 12), fill=GOLD, anchor="lm", stroke_width=2, stroke_fill=SHADOW)
 
     # Numbers on the bar.
     draw.text(
@@ -336,7 +356,8 @@ def _plaques(image: Image.Image, phase: str, teams_damage: dict, team_counts: di
             leader = first if scores[first] > scores[second] else second
             caption = f"{leader} lead by {lead:,}"
     else:
-        caption = "No damage yet. Open your advent present to strike first."
+        caption = ("The fight is about to begin!" if phase == "final"
+                   else "No damage yet. Open your advent present to strike first.")
     draw.text(((BAR_LEFT + BAR_RIGHT) // 2, 374), caption, font=font("bold", 15), fill=FROST, anchor="mm", stroke_width=2, stroke_fill=SHADOW)
 
 

@@ -153,6 +153,55 @@ def pick(hunter: Hunter, cell: int, now: float, day: int, rng) -> dict:
     return result
 
 
+# ---- end-of-hunt prizes ---------------------------------------------------------
+
+PRIZE_PLACES = 10
+# (first place, last place, snowflakes, choices). Each choice is (key, label, crates); the player
+# picks one choice and gets it plus the snowflakes.
+PRIZE_TIERS = (
+    (1, 1, 3000, (("divine", "3 Divine crates", (("crate:divine", 3),)),
+                  ("fortune", "3 Fortune crates", (("crate:fortune", 3),)),
+                  ("legendary", "6 Legendary crates", (("crate:legendary", 6),)))),
+    (2, 2, 2000, (("divine", "2 Divine crates", (("crate:divine", 2),)),
+                  ("fortune", "2 Fortune crates", (("crate:fortune", 2),)),
+                  ("legendary", "4 Legendary crates", (("crate:legendary", 4),)))),
+    (3, 3, 1500, (("divine", "1 Divine crate", (("crate:divine", 1),)),
+                  ("fortune", "1 Fortune crate", (("crate:fortune", 1),)),
+                  ("legendary", "3 Legendary crates", (("crate:legendary", 3),)))),
+    (4, 10, 500, (("legendary", "1 Legendary crate", (("crate:legendary", 1),)),
+                  ("fortune", "1 Fortune crate", (("crate:fortune", 1),)),
+                  ("magic", "4 Magic crates", (("crate:magic", 4),)))),
+)
+
+
+def ranking(hunters: dict) -> list:
+    """[(user_id, hunter), ...] best first: most elves, then most boards cleared, then most Santas.
+    Players with no elves aren't ranked. A full tie goes to the lower user id, so it never changes."""
+    ranked = [(uid, h) for uid, h in hunters.items() if h.elves > 0]
+    ranked.sort(key=lambda pair: (-pair[1].elves, -pair[1].cleared, -pair[1].santas, pair[0]))
+    return ranked
+
+
+def prize_tier(place: int):
+    """(snowflakes, choices) for a place, or None outside the prize places."""
+    for first, last, snowflakes, choices in PRIZE_TIERS:
+        if first <= place <= last:
+            return snowflakes, choices
+    return None
+
+
+def prize_rewards(place: int, choice: str):
+    """The full reward list for a place and a choice key. Raises HuntError for a bad pick."""
+    tier = prize_tier(place)
+    if tier is None:
+        raise HuntError("Only the top 10 get a prize.")
+    snowflakes, choices = tier
+    for key, label, crates in choices:
+        if key == choice:
+            return label, [("snowflakes", snowflakes), *crates]
+    raise HuntError("That isn't one of the choices.")
+
+
 # ---- saving -----------------------------------------------------------------
 
 

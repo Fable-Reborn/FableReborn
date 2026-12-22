@@ -3,6 +3,8 @@
 Part of the christmasevent cog, with its own on/off switch (`$elfhunt open` / `$elfhunt close`).
 One pick every 10 minutes, up to 6 saved, 18 a day. Built to read well on a phone: every button is a
 single emoji or digit, and the stats are short lines rather than side-by-side fields.
+When the hunt ends, a GM runs `$elfhunt award`: the top 10 are frozen and each picks a prize with
+`$elfhunt claim` (once, saved in the database).
 Test mode grants nothing and logs what would be granted.
 """
 
@@ -71,12 +73,46 @@ class HuntView(discord.ui.View):
         return True
 
 
+class PrizeButton(discord.ui.Button):
+    def __init__(self, key: str, label: str):
+        super().__init__(label=label, style=discord.ButtonStyle.primary)
+        self.key = key
+
+    async def callback(self, interaction: discord.Interaction):
+        view: PrizeView = self.view
+        text = await view.cog.claim_prize(view.owner_id, self.key)
+        view.stop()
+        for item in view.children:
+            item.disabled = True
+        await interaction.response.edit_message(content=text, view=view)
+
+
+class PrizeView(discord.ui.View):
+    """A top-10 player's prize pick. Only that player (or the main who opened it through `$alt`)."""
+
+    def __init__(self, cog, owner_id: int, allowed: frozenset, choices):
+        super().__init__(timeout=300)
+        self.cog, self.owner_id, self.allowed = cog, owner_id, allowed
+        for key, label, _crates in choices:
+            self.add_item(PrizeButton(key, label))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        problem = owner_check(interaction, self.allowed, "prize pick", "$elfhunt claim")
+        if problem:
+            await interaction.response.send_message(problem, ephemeral=True)
+            return False
+        return True
+
+
 class ChristmasElfHunt(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.hunters: dict = {}  # user_id -> logic.Hunter
         self.locks: dict = {}  # user_id -> asyncio.Lock, so one player's picks run one at a time
         self.open = False  # GMs open the hunt with `$elfhunt open`
+        self.awarded = False  # set by `$elfhunt award`; the hunt is over and the top 10 are frozen
+        self.final: dict = {}  # user_id -> place (1-10), frozen at the award
+        self.prizes: dict = {}  # user_id -> the choice key they picked
         self.rng = random.Random()
         self.grant_log: list = []
 
@@ -96,14 +132,20 @@ class ChristmasElfHunt(commands.Cog):
                 self.hunters[row["user_id"]] = logic.from_dict(data)
             except (KeyError, TypeError, ValueError):
                 log.exception("Elf Hunt: could not load the board of %s", row["user_id"])
-        settings = await store.load_state(pool, "elfhunt")
-        self.open = bool(settings and settings.get("open"))
+        settings = await store.load_state(pool, "elfhunt") or {}
+        self.open = bool(settings.get("open"))
+        self.awarded = bool(settings.get("awarded"))
+        self.final = {int(uid): int(place) for uid, place in settings.get("final", [])}
+        self.prizes = await store.load_elfhunt_prizes(pool)
         log.info("Elf Hunt: loaded %s boards, %s", len(self.hunters), "open" if self.open else "closed")
 
     async def _save_settings(self) -> None:
         pool = getattr(self.bot, "pool", None)
         if pool is not None:
-            await store.save_state(pool, "elfhunt", {"open": self.open})
+            await store.save_state(pool, "elfhunt", {
+                "open": self.open, "awarded": self.awarded,
+                "final": [[uid, place] for uid, place in self.final.items()],
+            })
 
     # ---- helpers ----------------------------------------------------------
 
@@ -256,16 +298,18 @@ class ChristmasElfHunt(commands.Cog):
     @elfhunt.command(name="top", aliases=["lb", "leaderboard"])
     async def elfhunt_top(self, ctx):
         """Most elves found this season, and everyone who found Santa."""
-        ranked = sorted(((h.elves, h.cleared, uid) for uid, h in self.hunters.items() if h.elves), reverse=True)
+        ranked = logic.ranking(self.hunters)
         lines = []
-        for index, (elves, cleared, user_id) in enumerate(ranked[:10]):
+        for index, (user_id, hunter) in enumerate(ranked[:logic.PRIZE_PLACES]):
             place = MEDALS[index] if index < len(MEDALS) else f"**{index + 1}.**"
-            lines.append(f"{place} <@{user_id}> · **{elves}** elves · {cleared} boards")
+            lines.append(f"{place} <@{user_id}> · **{hunter.elves}** elves · {hunter.cleared} boards")
         if not lines:
             lines.append("No elves found yet. Start with `$elfhunt`!")
-        position = next((i for i, (_e, _c, uid) in enumerate(ranked) if uid == ctx.author.id), None)
-        if position is not None and position >= 10:
-            lines.append(f"\nYou: **#{position + 1}** · {ranked[position][0]} elves")
+        position = next((i for i, (uid, _h) in enumerate(ranked) if uid == ctx.author.id), None)
+        if position is not None and position >= logic.PRIZE_PLACES:
+            lines.append(f"\nYou: **#{position + 1}** · {ranked[position][1].elves} elves")
+        lines.append("\n🎁 The top 10 win prizes when the hunt ends: " +
+                     ("pick yours with `$elfhunt claim`." if self.awarded else "the top 3 most of all."))
         santas = [(h.santas, uid) for uid, h in self.hunters.items() if h.santas]
         embed = discord.Embed(title="🧝 Elf Hunt Leaderboard", description="\n".join(lines), colour=HUNT_COLOUR)
         if santas:
@@ -277,6 +321,8 @@ class ChristmasElfHunt(commands.Cog):
     @is_gm()
     async def elfhunt_open(self, ctx):
         """[GM] Open the Elf Hunt for everyone."""
+        if self.awarded:
+            return await ctx.send("The Elf Hunt is over and its prizes are out, so it can't open again.")
         self.open = True
         await self._save_settings()
         await ctx.send("🧝 The Elf Hunt is open! Players start with `$elfhunt`.")
@@ -288,3 +334,98 @@ class ChristmasElfHunt(commands.Cog):
         self.open = False
         await self._save_settings()
         await ctx.send("🔒 The Elf Hunt is closed. Boards and totals are kept.")
+
+    # ---- end of the hunt ------------------------------------------------------
+
+    def _prize_lines(self) -> list:
+        lines = []
+        for first, last, snowflakes, choices in logic.PRIZE_TIERS:
+            places = MEDALS[first - 1] if first == last and first <= len(MEDALS) else f"#{first}-{last}"
+            picks = " / ".join(label for _key, label, _crates in choices)
+            lines.append(f"{places} **{snowflakes:,}** snowflakes + pick one: {picks}")
+        return lines
+
+    @elfhunt.command(name="award")
+    @is_gm()
+    async def elfhunt_award(self, ctx):
+        """[GM] End the Elf Hunt: closes it, freezes the top 10 and lets them pick prizes. Once only."""
+        if self.awarded:
+            return await ctx.send("The Elf Hunt prizes are already out. Winners pick with `$elfhunt claim`.")
+        ranked = logic.ranking(self.hunters)[:logic.PRIZE_PLACES]
+        if not ranked:
+            return await ctx.send("Nobody has found an elf yet, so there's nobody to award.")
+        self.final = {uid: index + 1 for index, (uid, _h) in enumerate(ranked)}
+        self.awarded, self.open = True, False
+        await self._save_settings()
+        lines = ["🏆 **The Elf Hunt is over!** Thanks to everyone who went looking. 🧝", ""]
+        for uid, place in self.final.items():
+            badge = MEDALS[place - 1] if place <= len(MEDALS) else f"**{place}.**"
+            lines.append(f"{badge} <@{uid}> · **{self.hunters[uid].elves}** elves")
+        lines += ["", "**Prizes**", *self._prize_lines(), "", "Winners: pick your prize with `$elfhunt claim`!"]
+        text = "\n".join(lines)
+        get = getattr(self.bot, "get_channel", None)
+        channel = get(common.STATUS_CHANNEL_ID) if get and common.STATUS_CHANNEL_ID else None
+        mentions = discord.AllowedMentions(users=True, roles=False, everyone=False)
+        if channel is None or channel.id == getattr(ctx.channel, "id", None):
+            return await ctx.send(text, allowed_mentions=mentions)
+        try:
+            await channel.send(text, allowed_mentions=mentions)
+        except discord.HTTPException:
+            log.warning("Elf Hunt: could not post the results", exc_info=True)
+            return await ctx.send(text, allowed_mentions=mentions)
+        await ctx.send(f"The Elf Hunt is closed and the top {len(self.final)} can now pick prizes. "
+                       f"Results posted in {channel.mention}.")
+
+    async def claim_prize(self, user_id: int, choice: str) -> str:
+        """Grants a top-10 player's prize pick, once. Returns the reply."""
+        place = self.final.get(user_id)
+        if not self.awarded or place is None:
+            return "Only the Elf Hunt top 10 get a prize, once the hunt is over."
+        try:
+            label, rewards = logic.prize_rewards(place, choice)
+        except HuntError as error:
+            return str(error)
+        if user_id in self.prizes:
+            return "You already picked your Elf Hunt prize."
+        self.prizes[user_id] = choice  # held first, so a double press can't grant twice
+        pool = getattr(self.bot, "pool", None)
+        if common.TEST_MODE or pool is None:
+            self.grant_log.append((user_id, list(rewards)))
+        else:
+            try:
+                async with pool.acquire() as conn:
+                    async with conn.transaction():
+                        fresh = await store.claim_elfhunt_prize(conn, user_id, place, choice, rewards)
+            except store.NoCharacter:
+                self.prizes.pop(user_id, None)
+                return store.NO_CHARACTER
+            except Exception:
+                self.prizes.pop(user_id, None)
+                log.exception("Elf Hunt: prize claim failed for %s", user_id)
+                return "Something went wrong and nothing was taken. Try again in a moment."
+            if not fresh:
+                return "You already picked your Elf Hunt prize."
+        snowflakes = rewards[0][1]
+        return f"🎁 **#{place} in the Elf Hunt!** You got **{label}** and **{snowflakes:,}** snowflakes. Merry Christmas!"
+
+    @elfhunt.command(name="claim", aliases=["prize"])
+    @commands.guild_only()
+    async def elfhunt_claim(self, ctx):
+        """Top 10 only, after the hunt: pick your prize. Works through `$alt` for your alt."""
+        if not ctx_can_play(ctx):
+            return await ctx.send(denied_text())
+        user_id = ctx.author.id
+        if not self.awarded:
+            return await ctx.send("Prizes go out when the Elf Hunt ends. Keep hunting!")
+        place = self.final.get(user_id)
+        if place is None:
+            return await ctx.send("Only the Elf Hunt top 10 get a prize. Thanks for hunting! 🧝")
+        if user_id in self.prizes:
+            return await ctx.send("You already picked your Elf Hunt prize.")
+        snowflakes, choices = logic.prize_tier(place)
+        await ctx.send(
+            f"🏆 {ctx.author.display_name}, you finished **#{place}**! You get **{snowflakes:,}** snowflakes. "
+            "Pick your crates:",
+            view=PrizeView(self, user_id, acting_ids(ctx), choices),
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
