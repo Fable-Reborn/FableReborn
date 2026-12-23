@@ -5590,6 +5590,7 @@ class Battles(commands.Cog):
     async def fight(self, ctx):
         """Fight the current level in the battle tower."""
         ctx = self._guard_battle_context(ctx)
+        registered = False
         try:
             # Check if user has started the battle tower
             async with self.bot.pool.acquire() as connection:
@@ -5648,13 +5649,13 @@ class Battles(commands.Cog):
 
             # Add player to fight
             await self.add_player_to_fight(ctx.author.id)
+            registered = True
 
             # Get level data
             try:
                 level_data = self.levels[str(level)]
             except KeyError:
                 await ctx.send(f"No data found for level {level}. Please contact an administrator.")
-                await self.remove_player_from_fight(ctx.author.id)
                 await self.bot.reset_cooldown(ctx)
                 return
 
@@ -5854,22 +5855,23 @@ class Battles(commands.Cog):
                     )
                     await self.record_floor_outcome(ctx, level, False)
 
-            # Remove player from fight tracking
-            await self.remove_player_from_fight(ctx.author.id)
-
         except Exception as e:
             import traceback
             error_message = f"An error occurred during the battletower battle: {e}\n{traceback.format_exc()}"
-            await self._send_with_retry(ctx, content=error_message[:1900], suppress_failure=True)
             print(error_message)
-            await self.remove_player_from_fight(ctx.author.id)
             await self.bot.reset_cooldown(ctx)
+            await self._send_with_retry(ctx, content=error_message[:1900], suppress_failure=True)
+        finally:
+            # Only clear the flag this command set, and clear it even if posting failed.
+            if registered:
+                await self.remove_player_from_fight(ctx.author.id)
 
     @has_char()
     @battletower.command(name="ironman")
     async def ironman(self, ctx):
         """Climb the tower in an independent die-once Ironman run."""
         ctx = self._guard_battle_context(ctx)
+        registered = False
         try:
             async with self.bot.pool.acquire() as connection:
                 row = await connection.fetchrow(
@@ -5929,6 +5931,7 @@ class Battles(commands.Cog):
                 )
 
             await self.add_player_to_fight(ctx.author.id)
+            registered = True
             carried_hp = {}
             announced_difficulty = False
             difficulty_prestige = self._bt_challenge_difficulty_prestige(prestige, "ironman")
@@ -6121,13 +6124,16 @@ class Battles(commands.Cog):
             await self._send_with_retry(ctx, content=error_message[:1900], suppress_failure=True)
             await self.bot.reset_cooldown(ctx)
         finally:
-            await self.remove_player_from_fight(ctx.author.id)
+            # Only clear the flag this command set, and clear it even if posting failed.
+            if registered:
+                await self.remove_player_from_fight(ctx.author.id)
 
     @has_char()
     @battletower.command(name="bossrush")
     async def bossrush(self, ctx):
         """Face the tower's six milestone bosses once per tower prestige run."""
         ctx = self._guard_battle_context(ctx)
+        registered = False
         try:
             async with self.bot.pool.acquire() as connection:
                 row = await connection.fetchrow(
@@ -6149,6 +6155,7 @@ class Battles(commands.Cog):
                 return await ctx.send("You are already in a battle!")
 
             await self.add_player_to_fight(ctx.author.id)
+            registered = True
             async with self.bot.pool.acquire() as connection:
                 await connection.execute(
                     "UPDATE battletower SET bossrush_prestige = prestige WHERE id = $1",
@@ -6266,7 +6273,9 @@ class Battles(commands.Cog):
             await self._send_with_retry(ctx, content=error_message[:1900], suppress_failure=True)
             await self.bot.reset_cooldown(ctx)
         finally:
-            await self.remove_player_from_fight(ctx.author.id)
+            # Only clear the flag this command set, and clear it even if posting failed.
+            if registered:
+                await self.remove_player_from_fight(ctx.author.id)
 
     def _get_jury_floor_data(self, floor: int) -> dict | None:
         return self.jury_tower_data.get("floors", {}).get(str(int(floor)))
@@ -8323,6 +8332,7 @@ class Battles(commands.Cog):
         if not await self._ensure_jury_tower_dev_access(ctx):
             await self.bot.reset_cooldown(ctx)
             return
+        registered = False
         try:
             async with self.bot.pool.acquire() as connection:
                 if not await self._ensure_jury_tower_entry_requirements(ctx, connection):
@@ -8418,6 +8428,7 @@ class Battles(commands.Cog):
                 return await ctx.send("You are already in a battle.")
 
             await self.add_player_to_fight(ctx.author.id)
+            registered = True
 
             battle = await self.battle_factory.create_battle(
                 "jurytower",
@@ -8455,19 +8466,20 @@ class Battles(commands.Cog):
             else:
                 await self._handle_jury_defeat(ctx, level, floor_data)
 
-            await self.remove_player_from_fight(ctx.author.id)
-
         except Exception as e:
             import traceback
             error_message = f"An error occurred during the Jury Tower battle: {e}\n{traceback.format_exc()}"
+            print(error_message)
+            await self.bot.reset_cooldown(ctx)
             await self._send_with_retry(
                 ctx,
                 content=error_message[:1900] + "..." if len(error_message) > 1900 else error_message,
                 suppress_failure=True,
             )
-            print(error_message)
-            await self.remove_player_from_fight(ctx.author.id)
-            await self.bot.reset_cooldown(ctx)
+        finally:
+            # Only clear the flag this command set, and clear it even if posting failed.
+            if registered:
+                await self.remove_player_from_fight(ctx.author.id)
 
     @has_char()
     @user_cooldown(100)
