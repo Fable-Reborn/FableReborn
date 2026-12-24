@@ -21,6 +21,7 @@ import datetime
 import re
 import traceback
 
+import asyncpg
 from discord import Embed, File
 from decimal import Decimal, ROUND_HALF_UP, getcontext
 import utils.misc as rpgtools
@@ -425,6 +426,22 @@ class RitualRoleTakeoverView(View):
             ephemeral=True,
         )
         self.stop()
+
+RAID_ALT_REFUSAL = "Alts can't join this raid. Join with your main account instead."
+
+
+class MainsOnlyJoinView(JoinView):
+    """A raid join button that turns linked alts away."""
+
+    def __init__(self, cog, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cog = cog
+
+    async def button_pressed(self, interaction: Interaction) -> None:
+        if interaction.user.id in await self.cog._linked_alts():
+            return await interaction.response.send_message(RAID_ALT_REFUSAL, ephemeral=True)
+        await super().button_pressed(interaction)
+
 
 class Raid(commands.Cog):
     """Raids are only available in the support server. Use the support command for an invite link."""
@@ -1088,6 +1105,19 @@ class Raid(commands.Cog):
                     entry["dealt"] + float(data.get("damage", 0) or 0)
                 )
 
+    async def _linked_alts(self) -> set[int]:
+        """Every account linked as someone's alt. Alts borrow Legendary from their main."""
+        try:
+            rows = await self.bot.pool.fetch("SELECT alt FROM alt_links")
+        except asyncpg.UndefinedTableError:  # no alt has ever been linked
+            return set()
+        return {int(row["alt"]) for row in rows}
+
+    async def _drop_linked_alts(self) -> None:
+        """Take alts out of the raid however they got in: donor tier, booster role or button."""
+        alts = await self._linked_alts()
+        self.joined = [user for user in self.joined if user.id not in alts]
+
     async def _post_raid_mvp(self, channel, raid_mvp, success):
         try:
             if not channel or not raid_mvp:
@@ -1340,7 +1370,8 @@ class Raid(commands.Cog):
             em.set_thumbnail(url=self.bot.user.display_avatar.url)
             
             # Create button view
-            view = JoinView(
+            view = MainsOnlyJoinView(
+                self,
                 Button(style=ButtonStyle.primary, label="Join the raid!"),
                 message=_("You joined the raid."),
                 timeout=60 * 15,
@@ -1473,6 +1504,8 @@ class Raid(commands.Cog):
                     booster_members = [member for member in guild.members if booster_role in member.roles]
                     # Append these members to self.joined
                     self.joined.extend(booster_members)
+
+            await self._drop_linked_alts()
 
             async with self.bot.pool.acquire() as conn:
                 for u in self.joined:
@@ -2103,7 +2136,8 @@ class Raid(commands.Cog):
             em.set_image(url="attachment://startdragon.webp")
             em.set_thumbnail(url=ctx.author.display_avatar.url)
 
-            view = JoinView(
+            view = MainsOnlyJoinView(
+                self,
                 Button(style=ButtonStyle.primary, label="Join the raid!"),
                 message=_("You joined the raid."),
                 timeout=60 * 15,
@@ -2229,6 +2263,8 @@ class Raid(commands.Cog):
                     booster_members = [member for member in guild.members if booster_role in member.roles]
                     # Append these members to self.joined
                     self.joined.extend(booster_members)
+
+            await self._drop_linked_alts()
 
             async with self.bot.pool.acquire() as conn:
                 for u in self.joined:
@@ -4623,6 +4659,10 @@ class Raid(commands.Cog):
             await ctx.send("No active raid to join right now!")
             return
 
+        if ctx.author.id in await self._linked_alts():
+            await ctx.send(RAID_ALT_REFUSAL)
+            return
+
         if ctx.author not in self.joined:
             self.joined.append(ctx.author)
             await ctx.send(f"{ctx.author.mention} has joined the raid!")
@@ -5005,7 +5045,8 @@ class Raid(commands.Cog):
             em.set_footer(text=f"Raid initiated by {ctx.author.name} | Each player will be assigned a random element")
             
             # Use the JoinView for people to join the raid
-            view = JoinView(
+            view = MainsOnlyJoinView(
+                self,
                 Button(style=ButtonStyle.primary, label="Join the Celestial Raid!"),
                 message="You joined the Celestial Vault raid.",
                 timeout=60 * 5,  # 5 minutes
@@ -5103,7 +5144,9 @@ class Raid(commands.Cog):
                     user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
                     if user:
                         self.joined.append(user)
-            
+
+            await self._drop_linked_alts()
+
             # Process participants and assign random elements
             async with self.bot.pool.acquire() as conn:
                 for u in self.joined:
